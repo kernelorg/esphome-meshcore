@@ -1,0 +1,509 @@
+#include "meshcore.h"
+
+#include "esphome/core/log.h"
+#include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
+
+#include <helpers/AdvertDataHelpers.h>
+#include <helpers/TxtDataHelpers.h>
+
+#include <esp_random.h>
+#include <cmath>
+#include <ctime>
+
+namespace esphome {
+namespace meshcore {
+
+static const char *const TAG = "meshcore";
+
+static constexpr uint32_t MIN_VALID_TIME = 1700000000;  // 2023-11: anything earlier means "clock not set"
+static constexpr size_t RX_QUEUE_MAX = 8;
+static constexpr uint32_t CONTACTS_SAVE_DELAY_MS = 15000;
+static constexpr uint32_t BOOT_ADVERT_DELAY_MS = 15000;
+static constexpr uint32_t IDENTITY_MAGIC = 0x4D434944;  // "MCID"
+static constexpr uint16_t CONTACTS_VERSION = 1;
+
+// ---------------------------------------------------------------- radio
+
+void EsphomeRadio::set_sx126x(sx126x::SX126x *sx) {
+  this->sx126x_ = sx;
+  sx->register_listener(this);
+}
+
+void EsphomeRadio::on_packet(const std::vector<uint8_t> &packet, float rssi, float snr) {
+  if (this->rx_q_.size() >= RX_QUEUE_MAX) {
+    ESP_LOGW(TAG, "RX queue full, dropping a packet");
+    this->rx_q_.pop_front();
+  }
+  this->rx_q_.push_back({packet, rssi, snr});
+}
+
+int EsphomeRadio::recvRaw(uint8_t *bytes, int sz) {
+  if (this->rx_q_.empty())
+    return 0;
+  RxPacket p = std::move(this->rx_q_.front());
+  this->rx_q_.pop_front();
+  this->last_rssi_ = p.rssi;
+  this->last_snr_ = p.snr;
+  this->rx_count_++;
+  int len = std::min<int>(sz, p.data.size());
+  memcpy(bytes, p.data.data(), len);
+  return len;
+}
+
+// LoRa time on air (Semtech AN1200.13): explicit header, CRC on
+uint32_t EsphomeRadio::getEstAirtimeFor(int len_bytes) {
+  double tsym = std::pow(2.0, this->sf_) / this->bw_hz_ * 1000.0;  // ms
+  int de = tsym > 16.0 ? 1 : 0;                                    // low data rate optimisation
+  double tpre = (this->preamble_ + 4.25) * tsym;
+  double num = 8.0 * len_bytes - 4.0 * this->sf_ + 28 + 16;
+  double den = 4.0 * (this->sf_ - 2 * de);
+  double nsym = 8 + std::max(std::ceil(num / den) * this->cr_, 0.0);
+  return (uint32_t) std::lround(tpre + nsym * tsym);
+}
+
+// as RadioLibWrapper::packetScoreInt
+float EsphomeRadio::packetScore(float snr, int packet_len) {
+  static const float SNR_THRESHOLD[] = {-7.5f, -10.0f, -12.5f, -15.0f, -17.5f, -20.0f};  // SF7..SF12
+  if (this->sf_ < 7 || this->sf_ > 12)
+    return 0.0f;
+  float threshold = SNR_THRESHOLD[this->sf_ - 7];
+  if (snr < threshold)
+    return 0.0f;
+  float rate = (snr - threshold) / 10.0f;
+  float collision = 1.0f - (packet_len / 256.0f);
+  return std::max(0.0f, std::min(1.0f, rate * collision));
+}
+
+bool EsphomeRadio::startSendRaw(const uint8_t *bytes, int len) {
+  if (this->sx126x_ == nullptr)
+    return false;
+  // ESPHome transmits synchronously and returns to receive afterwards
+  bool ok = this->sx126x_->transmit_packet(bytes, len) == sx126x::SX126xError::NONE;
+  if (ok)
+    this->tx_count_++;
+  this->send_done_ = ok;
+  return ok;
+}
+
+// ---------------------------------------------------------------- clock, RNG, tables
+
+unsigned long IdfMillis::getMillis() { return millis(); }
+
+void IdfRNG::random(uint8_t *dest, size_t sz) { esp_fill_random(dest, sz); }
+
+uint32_t IdfRTC::getCurrentTime() {
+  time_t now = ::time(nullptr);
+  if (now >= (time_t) MIN_VALID_TIME)
+    return (uint32_t) now;
+  if (this->offset_ != 0)
+    return (uint32_t) (this->offset_ + millis() / 1000);
+  return millis() / 1000;
+}
+
+void IdfRTC::setCurrentTime(uint32_t time) {
+  if (::time(nullptr) >= (time_t) MIN_VALID_TIME)
+    return;  // the system clock (ESPHome time) is authoritative
+  this->offset_ = (int64_t) time - millis() / 1000;
+  ESP_LOGI(TAG, "Clock set from the mesh: %" PRIu32, time);
+}
+
+bool HashTables::wasSeen(const mesh::Packet *packet) {
+  uint8_t hash[MAX_HASH_SIZE];
+  packet->calculatePacketHash(hash);
+  for (int i = 0; i < MAX_HASHES; i++) {
+    if (memcmp(hash, &this->hashes_[i * MAX_HASH_SIZE], MAX_HASH_SIZE) == 0)
+      return true;
+  }
+  return false;
+}
+
+void HashTables::markSeen(const mesh::Packet *packet) {
+  packet->calculatePacketHash(&this->hashes_[this->next_ * MAX_HASH_SIZE]);
+  this->next_ = (this->next_ + 1) % MAX_HASHES;
+}
+
+void HashTables::clear(const mesh::Packet *packet) {
+  uint8_t hash[MAX_HASH_SIZE];
+  packet->calculatePacketHash(hash);
+  for (int i = 0; i < MAX_HASHES; i++) {
+    if (memcmp(hash, &this->hashes_[i * MAX_HASH_SIZE], MAX_HASH_SIZE) == 0) {
+      memset(&this->hashes_[i * MAX_HASH_SIZE], 0, MAX_HASH_SIZE);
+      break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- mesh callbacks
+
+static const char *adv_type_name(uint8_t type) {
+  switch (type) {
+    case ADV_TYPE_CHAT:
+      return "chat";
+    case ADV_TYPE_REPEATER:
+      return "repeater";
+    case ADV_TYPE_ROOM:
+      return "room";
+    case ADV_TYPE_SENSOR:
+      return "sensor";
+    default:
+      return "?";
+  }
+}
+
+static std::string hex_prefix(const uint8_t *key, size_t len = 4) {
+  char buf[2 * 8 + 1];
+  len = std::min<size_t>(len, 8);
+  mesh::Utils::toHex(buf, key, len);
+  return buf;
+}
+
+mesh::Packet *EsphomeMesh::create_advert(uint8_t type, const char *name, bool with_pos, double lat, double lon) {
+  uint8_t app_data[MAX_ADVERT_DATA_SIZE];
+  uint8_t len;
+  if (with_pos) {
+    AdvertDataBuilder builder(type, name, lat, lon);
+    len = builder.encodeTo(app_data);
+  } else {
+    AdvertDataBuilder builder(type, name);
+    len = builder.encodeTo(app_data);
+  }
+  return this->createAdvert(this->self_id, app_data, len);
+}
+
+float EsphomeMesh::getAirtimeBudgetFactor() const { return this->parent_->airtime_factor(); }
+
+bool EsphomeMesh::allowPacketForward(const mesh::Packet *packet) { return this->parent_->role() == ROLE_REPEATER; }
+
+void EsphomeMesh::logRx(mesh::Packet *packet, int len, float score) {
+  ESP_LOGD(TAG, "RX len=%d type=%d route=%s path=%d snr=%.2f rssi=%.0f score=%.2f", len, packet->getPayloadType(),
+           packet->isRouteDirect() ? "direct" : "flood", packet->getPathHashCount(), this->_radio->getLastSNR(),
+           this->_radio->getLastRSSI(), score);
+}
+
+void EsphomeMesh::logTx(mesh::Packet *packet, int len) {
+  ESP_LOGD(TAG, "TX len=%d type=%d route=%s path=%d", len, packet->getPayloadType(),
+           packet->isRouteDirect() ? "direct" : "flood", packet->getPathHashCount());
+}
+
+void EsphomeMesh::logTxFail(mesh::Packet *packet, int len) {
+  ESP_LOGW(TAG, "TX failed len=%d type=%d", len, packet->getPayloadType());
+}
+
+void EsphomeMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t *path) {
+  ESP_LOGI(TAG, "%s %s '%s' [%s], %u hop(s)", is_new ? "New" : "Advert from", adv_type_name(contact.type),
+           contact.name, hex_prefix(contact.id.pub_key).c_str(), (unsigned) (path_len & 63));
+  this->parent_->contacts_changed();
+}
+
+void EsphomeMesh::onContactPathUpdated(const ContactInfo &contact) {
+  ESP_LOGD(TAG, "Path to '%s' updated (%u hop(s))", contact.name, (unsigned) (contact.out_path_len & 63));
+  this->parent_->contacts_changed();
+}
+
+ContactInfo *EsphomeMesh::processAck(const uint8_t *data) {
+  if (this->expected_ack != 0 && memcmp(data, &this->expected_ack, 4) == 0) {
+    ESP_LOGI(TAG, "Message delivered (ACK %08" PRIx32 ")", this->expected_ack);
+    this->expected_ack = 0;
+  }
+  return nullptr;
+}
+
+void EsphomeMesh::onMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp,
+                                const char *text) {
+  ESP_LOGI(TAG, "Message from '%s': %s", contact.name, text);
+  this->parent_->on_message(contact.name, "", text);
+}
+
+void EsphomeMesh::onSignedMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp,
+                                      const uint8_t *sender_prefix, const char *text) {
+  ESP_LOGI(TAG, "Room '%s' [%s]: %s", contact.name, hex_prefix(sender_prefix).c_str(), text);
+  this->parent_->on_message(contact.name, "", text);
+}
+
+void EsphomeMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
+                                       const char *text) {
+  std::string name = "?";
+  int idx = this->findChannelIdx(channel);
+  ChannelDetails details;
+  if (idx >= 0 && this->getChannel(idx, details))
+    name = details.name;
+  // channel text is "<sender>: <message>"
+  std::string sender, msg = text;
+  const char *sep = strstr(text, ": ");
+  if (sep != nullptr) {
+    sender.assign(text, sep - text);
+    msg = sep + 2;
+  }
+  ESP_LOGI(TAG, "[%s] %s: %s (%u hop(s))", name.c_str(), sender.c_str(), msg.c_str(),
+           (unsigned) pkt->getPathHashCount());
+  this->parent_->on_message(sender, name, msg);
+}
+
+// as MeshCore's chat examples
+uint32_t EsphomeMesh::calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const {
+  return 500 + 16.0f * pkt_airtime_millis;
+}
+
+uint32_t EsphomeMesh::calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const {
+  return 500 + (pkt_airtime_millis * 6.0f + 250) * ((path_len & 63) + 1);
+}
+
+void EsphomeMesh::onSendTimeout() {
+  if (this->expected_ack != 0) {
+    ESP_LOGW(TAG, "No ACK for the last message");
+    this->expected_ack = 0;
+  }
+}
+
+// ---------------------------------------------------------------- component
+
+struct StoredIdentity {
+  uint32_t magic;
+  uint8_t prv[PRV_KEY_SIZE];
+  uint8_t pub[PUB_KEY_SIZE];
+} __attribute__((packed));
+
+struct StoredContact {
+  uint8_t pub[PUB_KEY_SIZE];
+  char name[32];
+  uint8_t type;
+  uint8_t flags;
+  uint8_t out_path_len;
+  uint8_t out_path[MAX_PATH_SIZE];
+  uint32_t last_advert_timestamp;
+  uint32_t lastmod;
+  int32_t gps_lat;
+  int32_t gps_lon;
+} __attribute__((packed));
+
+struct StoredContacts {
+  uint16_t version;
+  uint16_t count;
+  StoredContact contacts[MAX_CONTACTS];
+} __attribute__((packed));
+
+void MeshCoreComponent::add_channel(const std::string &name, const std::vector<uint8_t> &secret) {
+  this->channel_conf_.push_back({name, secret});
+}
+
+void MeshCoreComponent::setup() {
+  this->pool_ = new StaticPoolPacketManager(16);
+  this->mesh_ = new EsphomeMesh(this, this->radio_, this->clock_, this->rng_, this->rtc_, *this->pool_, this->tables_);
+  this->mesh_->begin_mesh();
+  this->load_identity_();
+
+  for (size_t i = 0; i < this->channel_conf_.size() && i < MAX_GROUP_CHANNELS; i++) {
+    const auto &cc = this->channel_conf_[i];
+    ChannelDetails details;
+    memset(&details, 0, sizeof(details));
+    memcpy(details.channel.secret, cc.secret.data(), std::min(cc.secret.size(), sizeof(details.channel.secret)));
+    strncpy(details.name, cc.name.c_str(), sizeof(details.name) - 1);
+    this->mesh_->setChannel(i, details);
+  }
+
+  this->load_contacts_();
+}
+
+void MeshCoreComponent::load_identity_() {
+  auto &id = this->mesh_->identity();
+  if (!this->config_key_.empty()) {
+    id.readFrom(this->config_key_.data(), this->config_key_.size());
+    return;
+  }
+  this->identity_pref_ = global_preferences->make_preference<StoredIdentity>(fnv1_hash("meshcore_identity"), true);
+  StoredIdentity stored{};
+  if (this->identity_pref_.load(&stored) && stored.magic == IDENTITY_MAGIC) {
+    uint8_t buf[PRV_KEY_SIZE + PUB_KEY_SIZE];
+    memcpy(buf, stored.prv, PRV_KEY_SIZE);
+    memcpy(buf + PRV_KEY_SIZE, stored.pub, PUB_KEY_SIZE);
+    id.readFrom(buf, sizeof(buf));
+    return;
+  }
+  // new identity; 0x00 and 0xFF are reserved first bytes of node hashes
+  for (int i = 0; i < 10; i++) {
+    id = mesh::LocalIdentity(&this->rng_);
+    if (id.pub_key[0] != 0x00 && id.pub_key[0] != 0xFF)
+      break;
+  }
+  stored.magic = IDENTITY_MAGIC;
+  uint8_t buf[PRV_KEY_SIZE + PUB_KEY_SIZE];
+  id.writeTo(buf, sizeof(buf));
+  memcpy(stored.prv, buf, PRV_KEY_SIZE);
+  memcpy(stored.pub, id.pub_key, PUB_KEY_SIZE);
+  this->identity_pref_.save(&stored);
+  global_preferences->sync();
+  ESP_LOGI(TAG, "Generated a new identity %s", this->public_key_hex().c_str());
+}
+
+void MeshCoreComponent::load_contacts_() {
+  this->contacts_pref_ = global_preferences->make_preference<StoredContacts>(fnv1_hash("meshcore_contacts"), true);
+  auto *stored = new StoredContacts();
+  if (this->contacts_pref_.load(stored) && stored->version == CONTACTS_VERSION) {
+    for (uint16_t i = 0; i < stored->count && i < MAX_CONTACTS; i++) {
+      const StoredContact &s = stored->contacts[i];
+      ContactInfo c;
+      memset(&c, 0, sizeof(c));
+      c.id = mesh::Identity(s.pub);
+      memcpy(c.name, s.name, sizeof(c.name));
+      c.name[sizeof(c.name) - 1] = 0;
+      c.type = s.type;
+      c.flags = s.flags;
+      c.out_path_len = s.out_path_len;
+      memcpy(c.out_path, s.out_path, sizeof(c.out_path));
+      c.last_advert_timestamp = s.last_advert_timestamp;
+      c.lastmod = s.lastmod;
+      c.gps_lat = s.gps_lat;
+      c.gps_lon = s.gps_lon;
+      if (!this->mesh_->addContact(c))
+        break;
+    }
+    ESP_LOGI(TAG, "Loaded %d contact(s)", this->mesh_->getNumContacts());
+  }
+  delete stored;
+}
+
+void MeshCoreComponent::save_contacts_() {
+  auto *stored = new StoredContacts();
+  memset(stored, 0, sizeof(*stored));
+  stored->version = CONTACTS_VERSION;
+  ContactsIterator iter = this->mesh_->startContactsIterator();
+  ContactInfo c;
+  while (stored->count < MAX_CONTACTS && iter.hasNext(this->mesh_, c)) {
+    StoredContact &s = stored->contacts[stored->count++];
+    memcpy(s.pub, c.id.pub_key, PUB_KEY_SIZE);
+    memcpy(s.name, c.name, sizeof(s.name));
+    s.type = c.type;
+    s.flags = c.flags;
+    s.out_path_len = c.out_path_len;
+    memcpy(s.out_path, c.out_path, sizeof(s.out_path));
+    s.last_advert_timestamp = c.last_advert_timestamp;
+    s.lastmod = c.lastmod;
+    s.gps_lat = c.gps_lat;
+    s.gps_lon = c.gps_lon;
+  }
+  this->contacts_pref_.save(stored);
+  global_preferences->sync();
+  ESP_LOGD(TAG, "Saved %u contact(s)", stored->count);
+  delete stored;
+}
+
+void MeshCoreComponent::loop() {
+  if (this->mesh_ == nullptr)
+    return;
+  this->mesh_->loop();
+
+  uint32_t now = millis();
+  if (this->contacts_dirty_since_ != 0 && now - this->contacts_dirty_since_ > CONTACTS_SAVE_DELAY_MS) {
+    this->contacts_dirty_since_ = 0;
+    this->save_contacts_();
+  }
+
+  // Adverts carry a timestamp that peers use against replays, so wait for a valid clock
+  bool clock_ok = ::time(nullptr) >= (time_t) MIN_VALID_TIME;
+  if (!this->boot_advert_sent_ && now > BOOT_ADVERT_DELAY_MS) {
+    if (clock_ok) {
+      this->boot_advert_sent_ = true;
+      this->send_advert(true);
+    } else if (now - this->last_advert_ > 60000) {
+      this->last_advert_ = now;
+      ESP_LOGW(TAG, "Clock not set (add a 'time:' component); adverts are held back");
+    }
+  } else if (this->boot_advert_sent_ && this->advert_interval_ms_ != 0 &&
+             now - this->last_advert_ > this->advert_interval_ms_) {
+    this->send_advert(true);
+  }
+}
+
+void MeshCoreComponent::send_advert(bool flood) {
+  if (this->mesh_ == nullptr)
+    return;
+  uint8_t type = this->role_ == ROLE_REPEATER ? ADV_TYPE_REPEATER : ADV_TYPE_CHAT;
+  mesh::Packet *pkt = this->mesh_->create_advert(type, this->node_name_.c_str(), this->has_position_, this->lat_,
+                                                 this->lon_);
+  if (pkt == nullptr) {
+    ESP_LOGW(TAG, "Advert: no free packet");
+    return;
+  }
+  if (flood) {
+    this->mesh_->send_flood(pkt);
+  } else {
+    this->mesh_->send_zero_hop(pkt);
+  }
+  this->last_advert_ = millis();
+  ESP_LOGI(TAG, "Advert sent (%s)", flood ? "flood" : "zero hop");
+}
+
+bool MeshCoreComponent::send_channel_message(const std::string &channel, const std::string &text) {
+  if (this->mesh_ == nullptr)
+    return false;
+  for (int i = 0; i < MAX_GROUP_CHANNELS; i++) {
+    ChannelDetails details;
+    if (!this->mesh_->getChannel(i, details) || details.name[0] == 0)
+      continue;
+    if (!channel.empty() && channel != details.name)
+      continue;
+    std::string msg = text.substr(0, MAX_TEXT_LEN);
+    bool ok = this->mesh_->sendGroupMessage(this->rtc_.getCurrentTime(), details.channel, this->node_name_.c_str(),
+                                            msg.c_str(), msg.size());
+    ESP_LOGI(TAG, "[%s] send: %s%s", details.name, msg.c_str(), ok ? "" : " (failed)");
+    return ok;
+  }
+  ESP_LOGW(TAG, "No channel '%s'", channel.c_str());
+  return false;
+}
+
+// by name prefix, or by hex public key prefix
+ContactInfo *MeshCoreComponent::find_contact_(const std::string &to) {
+  ContactInfo *c = this->mesh_->searchContactsByPrefix(to.c_str());
+  if (c != nullptr)
+    return c;
+  if (to.size() >= 2 && to.size() % 2 == 0 && to.size() <= 2 * PUB_KEY_SIZE) {
+    uint8_t prefix[PUB_KEY_SIZE];
+    if (mesh::Utils::fromHex(prefix, to.size() / 2, to.c_str()))
+      return this->mesh_->lookupContactByPubKey(prefix, to.size() / 2);
+  }
+  return nullptr;
+}
+
+bool MeshCoreComponent::send_direct_message(const std::string &to, const std::string &text) {
+  if (this->mesh_ == nullptr)
+    return false;
+  ContactInfo *c = this->find_contact_(to);
+  if (c == nullptr) {
+    ESP_LOGW(TAG, "No contact '%s'", to.c_str());
+    return false;
+  }
+  std::string msg = text.substr(0, MAX_TEXT_LEN);
+  uint32_t est_timeout;
+  int r = this->mesh_->sendMessage(*c, this->rtc_.getCurrentTime(), 0, msg.c_str(), this->mesh_->expected_ack,
+                                   est_timeout);
+  ESP_LOGI(TAG, "To '%s': %s (%s)", c->name, msg.c_str(),
+           r == MSG_SEND_SENT_DIRECT ? "direct" : r == MSG_SEND_SENT_FLOOD ? "flood" : "failed");
+  return r != MSG_SEND_FAILED;
+}
+
+std::string MeshCoreComponent::public_key_hex() const {
+  if (this->mesh_ == nullptr)
+    return "";
+  char buf[2 * PUB_KEY_SIZE + 1];
+  mesh::Utils::toHex(buf, this->mesh_->identity().pub_key, PUB_KEY_SIZE);
+  return buf;
+}
+
+void MeshCoreComponent::dump_config() {
+  ESP_LOGCONFIG(TAG, "MeshCore:");
+  ESP_LOGCONFIG(TAG, "  Name: %s", this->node_name_.c_str());
+  ESP_LOGCONFIG(TAG, "  Role: %s", this->role_ == ROLE_REPEATER ? "repeater" : "client");
+  ESP_LOGCONFIG(TAG, "  Public key: %s", this->public_key_hex().c_str());
+  if (this->has_position_)
+    ESP_LOGCONFIG(TAG, "  Position: %.6f, %.6f", this->lat_, this->lon_);
+  ESP_LOGCONFIG(TAG, "  Advert interval: %" PRIu32 " s", this->advert_interval_ms_ / 1000);
+  for (const auto &cc : this->channel_conf_)
+    ESP_LOGCONFIG(TAG, "  Channel: %s (%u-bit key)", cc.name.c_str(), (unsigned) cc.secret.size() * 8);
+  if (this->mesh_ != nullptr)
+    ESP_LOGCONFIG(TAG, "  Contacts: %d of %d", this->mesh_->getNumContacts(), MAX_CONTACTS);
+}
+
+}  // namespace meshcore
+}  // namespace esphome

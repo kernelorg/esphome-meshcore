@@ -1,0 +1,15 @@
+# Changelog
+
+## Unreleased
+
+First version.
+
+- MeshCore node on the ESPHome `sx126x` radio, esp-idf framework (works with Ethernet-only boards).
+- MeshCore core and `BaseChatMesh` from upstream `companion-v1.18.0`, unmodified; Arduino/Crypto calls
+  implemented on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS) in `libs/MeshCore/compat`.
+- Identity generated on first boot and kept in NVS, or set with `private_key`.
+- Adverts (chat client or repeater, optional position), after boot once the clock is set and every
+  `advert_interval`.
+- Contacts from adverts, saved in NVS; direct messages with ACK; group channels (`Public`, `#hashtag`, own key).
+- `repeater` role.
+- `on_message` trigger; `meshcore.send_message` and `meshcore.send_advert` actions.

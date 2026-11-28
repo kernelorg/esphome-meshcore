@@ -1,0 +1,131 @@
+# esphome-meshcore
+
+ESPHome external component that runs a [MeshCore](https://github.com/meshcore-dev/MeshCore) node on an
+ESP32 with an SX126x radio, using ESPHome's own `sx126x` component and the **esp-idf** framework
+(Ethernet, MQTT, Home Assistant API and the rest of ESPHome work as usual).
+
+The MeshCore stack is upstream code: `libs/MeshCore/src` holds the MeshCore core and chat helpers
+unmodified (version in `libs/MeshCore/UPSTREAM`), and `libs/MeshCore/compat` implements the
+Arduino and Crypto calls they make on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS).
+
+## Features
+
+- Adverts with name, type (chat client or repeater) and optional position; periodic flood adverts.
+- Contacts learned from adverts, kept across reboots (NVS).
+- Direct messages to and from contacts, with ACKs and path learning.
+- Group channels: `Public`, `#hashtag` channels and private channels with your own key.
+- `repeater` role: forwards flood and direct traffic like a MeshCore repeater.
+- `on_message` trigger and `meshcore.send_message` / `meshcore.send_advert` actions.
+
+## Radio settings
+
+MeshCore nodes only hear each other with the same LoRa settings. The EU/UK narrow preset:
+
+```yaml
+sx126x:
+  id: lora_radio
+  hw_version: sx1262
+  modulation: LORA
+  frequency: 869618000
+  bandwidth: 62_5kHz
+  spreading_factor: 8
+  coding_rate: CR_4_5
+  preamble_size: 16
+  sync_value: [0x14, 0x24]   # MeshCore's private sync word 0x12
+  crc_enable: true
+  rx_start: true
+  # plus the pins, TCXO and RF switch of your board
+```
+
+A radio runs either MeshCore or Meshtastic: the two use different frequencies, bandwidths and sync words.
+
+## Configuration
+
+```yaml
+external_components:
+  - source: github://kernelorg/esphome-meshcore@main
+    components: [meshcore]
+
+time:
+  - platform: sntp            # required: adverts and messages carry UNIX timestamps
+
+meshcore:
+  id: mc
+  radio: lora_radio
+  name: "My Node"
+  channels:
+    - name: Public
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `radio` | required | id of the `sx126x` component |
+| `name` | required | node name in adverts and as the sender of channel messages (max 31 bytes) |
+| `role` | `client` | `client` or `repeater` (forwards other nodes' packets, advertises as a repeater) |
+| `latitude`, `longitude` | — | position included in adverts |
+| `private_key` | generated | hex Ed25519 private key, 64 bytes (or 96: private + public). Without it a key is generated on first boot and kept in NVS |
+| `advert_interval` | `12h` | how often a flood advert is sent; `never` to send only the one after boot |
+| `airtime_factor` | `1.0` | MeshCore's TX airtime budget factor |
+| `max_contacts` | `32` | size of the contact table (4–100) |
+| `channels` | `Public` | up to 8 channels, see below |
+| `on_message` | — | automation run for every received text message |
+
+### Channels
+
+```yaml
+  channels:
+    - name: Public                      # MeshCore public channel (built-in key)
+    - name: "#poland"                   # hashtag channel: key derived from the name
+    - name: Family
+      key: "base64-or-hex 16/32 bytes"  # private channel
+```
+
+### on_message
+
+Variables: `sender` (contact name, or the sender name in a channel message), `channel`
+(channel name, empty for a direct message) and `text`.
+
+```yaml
+  on_message:
+    - if:
+        condition:
+          lambda: return channel.empty();
+        then:
+          - meshcore.send_message:
+              to: !lambda return sender;
+              text: !lambda return "echo: " + text;
+```
+
+### Actions
+
+```yaml
+- meshcore.send_message:
+    channel: Public          # by channel name; omitted = first channel
+    text: "Hello mesh"
+
+- meshcore.send_message:
+    to: "Alice"              # contact name prefix, or hex public key prefix
+    text: "Hi"
+
+- meshcore.send_advert:
+    flood: true              # false = zero hop (neighbours only)
+```
+
+## Example
+
+[`meshcore-example.yaml`](meshcore-example.yaml): Olimex ESP32-POE2 (Ethernet) with a Seeed Wio-SX1262,
+a Home Assistant text entity to send to `Public`, a text sensor with the last message and an advert button.
+
+## Updating MeshCore
+
+```sh
+tools/update-upstream.sh companion-v1.18.0   # any MeshCore tag or branch
+```
+
+The script replaces `libs/MeshCore/src` and `libs/MeshCore/ed25519` with that version's files and
+records it in `libs/MeshCore/UPSTREAM`.
+
+## License
+
+MIT. MeshCore is MIT licensed (`libs/MeshCore/LICENSE-MeshCore.txt`); the bundled orlp/ed25519
+is zlib licensed (`libs/MeshCore/ed25519/license.txt`).

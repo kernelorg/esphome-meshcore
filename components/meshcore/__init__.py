@@ -1,0 +1,234 @@
+"""ESPHome external component: a MeshCore node on the ESPHome sx126x radio.
+
+The MeshCore stack itself (libs/MeshCore/src) is upstream code, unmodified; libs/MeshCore/compat
+implements the Arduino/Crypto calls it makes on ESP-IDF, so the node runs on the esp-idf framework
+next to Ethernet, MQTT and the rest of ESPHome.
+"""
+
+import base64
+import hashlib
+import logging
+from pathlib import Path
+
+from esphome import automation
+import esphome.codegen as cg
+from esphome.components import sx126x
+import esphome.config_validation as cv
+from esphome.const import CONF_CHANNEL, CONF_ID, CONF_KEY, CONF_NAME, CONF_TRIGGER_ID
+from esphome.core import CORE
+
+CODEOWNERS = ["@kernelorg"]
+DEPENDENCIES = ["sx126x"]
+
+CONF_RADIO = "radio"
+CONF_ROLE = "role"
+CONF_LATITUDE = "latitude"
+CONF_LONGITUDE = "longitude"
+CONF_PRIVATE_KEY = "private_key"
+CONF_ADVERT_INTERVAL = "advert_interval"
+CONF_AIRTIME_FACTOR = "airtime_factor"
+CONF_CHANNELS = "channels"
+CONF_MAX_CONTACTS = "max_contacts"
+CONF_ON_MESSAGE = "on_message"
+CONF_TO = "to"
+CONF_TEXT = "text"
+CONF_FLOOD = "flood"
+
+_LOGGER = logging.getLogger(__name__)
+
+MAX_CHANNELS = 8
+MESHCORE_SYNC_VALUE = [0x14, 0x24]  # SX126x registers for LoRa sync word 0x12 (private)
+PUBLIC_CHANNEL_KEY = "izOH6cXN6mrJ5e26oRXNcg=="  # MeshCore "Public" channel
+
+meshcore_ns = cg.esphome_ns.namespace("meshcore")
+MeshCoreComponent = meshcore_ns.class_("MeshCoreComponent", cg.Component)
+Role = meshcore_ns.enum("Role")
+ROLES = {"client": Role.ROLE_CLIENT, "repeater": Role.ROLE_REPEATER}
+SendMessageAction = meshcore_ns.class_("SendMessageAction", automation.Action)
+SendAdvertAction = meshcore_ns.class_("SendAdvertAction", automation.Action)
+MessageTrigger = meshcore_ns.class_(
+    "MessageTrigger", automation.Trigger.template(cg.std_string, cg.std_string, cg.std_string)
+)
+
+LIB_DIR = Path(__file__).resolve().parent.parent.parent / "libs" / "MeshCore"
+
+
+def _private_key(value):
+    """64-byte Ed25519 private key (MeshCore's expanded form), optionally followed by the 32-byte public key."""
+    value = cv.string_strict(value).strip().replace(" ", "").replace(":", "")
+    try:
+        raw = bytes.fromhex(value)
+    except ValueError as err:
+        raise cv.Invalid("private_key must be hex") from err
+    if len(raw) not in (64, 96):
+        raise cv.Invalid(f"private_key must be 64 or 96 bytes (128 or 192 hex digits), got {len(raw)}")
+    return list(raw)
+
+
+def _channel_key(config):
+    """Channel secret: explicit base64/hex key, MeshCore's Public key, or a hashtag channel's derived key."""
+    name = config[CONF_NAME]
+    key = config.get(CONF_KEY)
+    if key is None:
+        if name.startswith("#"):
+            # hashtag channels: the first 16 bytes of SHA-256 over the name, as the MeshCore apps do
+            config[CONF_KEY] = list(hashlib.sha256(name.encode()).digest()[:16])
+            return config
+        if name == "Public":
+            key = PUBLIC_CHANNEL_KEY
+        else:
+            raise cv.Invalid(f"channel '{name}' needs a key (only 'Public' and '#hashtag' channels have one)")
+    raw = None
+    try:
+        raw = bytes.fromhex(key)
+    except ValueError:
+        try:
+            raw = base64.b64decode(key, validate=True)
+        except ValueError as err:
+            raise cv.Invalid(f"channel '{name}': key must be base64 or hex") from err
+    if len(raw) not in (16, 32):
+        raise cv.Invalid(f"channel '{name}': key must be 16 or 32 bytes, got {len(raw)}")
+    config[CONF_KEY] = list(raw)
+    return config
+
+
+CHANNEL_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.Required(CONF_NAME): cv.All(cv.string_strict, cv.Length(min=1, max=31)),
+            cv.Optional(CONF_KEY): cv.string_strict,
+        }
+    ),
+    _channel_key,
+)
+
+
+def _unique_channels(channels):
+    names = [c[CONF_NAME] for c in channels]
+    if len(names) != len(set(names)):
+        raise cv.Invalid("channel names must be unique")
+    return channels
+
+
+CONFIG_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.declare_id(MeshCoreComponent),
+        cv.Required(CONF_RADIO): cv.use_id(sx126x.SX126x),
+        cv.Required(CONF_NAME): cv.All(cv.string_strict, cv.Length(min=1, max=31)),
+        cv.Optional(CONF_ROLE, default="client"): cv.enum(ROLES, lower=True),
+        cv.Inclusive(CONF_LATITUDE, "position"): cv.float_range(min=-90, max=90),
+        cv.Inclusive(CONF_LONGITUDE, "position"): cv.float_range(min=-180, max=180),
+        cv.Optional(CONF_PRIVATE_KEY): _private_key,
+        cv.Optional(CONF_ADVERT_INTERVAL, default="12h"): cv.Any(
+            cv.one_of("never", lower=True), cv.positive_time_period_milliseconds
+        ),
+        cv.Optional(CONF_AIRTIME_FACTOR, default=1.0): cv.float_range(min=0.0, max=9.0),
+        cv.Optional(CONF_MAX_CONTACTS, default=32): cv.int_range(min=4, max=100),
+        cv.Optional(CONF_CHANNELS, default=[{CONF_NAME: "Public"}]): cv.All(
+            cv.ensure_list(CHANNEL_SCHEMA), cv.Length(max=MAX_CHANNELS), _unique_channels
+        ),
+        cv.Optional(CONF_ON_MESSAGE): automation.validate_automation(
+            {cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(MessageTrigger)}
+        ),
+    }
+).extend(cv.COMPONENT_SCHEMA)
+
+
+def _lora_params(radio_id):
+    """SF, bandwidth (Hz), coding rate (5..8) and preamble of the radio, for airtime estimates."""
+    confs = CORE.config.get("sx126x", [])
+    for conf in confs if isinstance(confs, list) else [confs]:
+        if conf.get(CONF_ID) != radio_id:
+            continue
+        if [int(b) for b in conf.get("sync_value", [])] != MESHCORE_SYNC_VALUE:
+            _LOGGER.warning(
+                "meshcore: sx126x '%s' sync_value is not [0x14, 0x24]; MeshCore nodes will not hear it",
+                radio_id,
+            )
+        try:
+            sf = int(conf["spreading_factor"])
+            bw = float(str(conf["bandwidth"]).replace("kHz", "").replace("_", ".")) * 1000
+            cr = int(str(conf.get("coding_rate", "CR_4_5"))[-1])
+            pre = int(conf.get("preamble_size", 8)) or 8
+        except (KeyError, ValueError):
+            return None
+        return sf, int(bw), cr, pre
+    return None
+
+
+async def to_code(config):
+    var = cg.new_Pvariable(config[CONF_ID])
+    await cg.register_component(var, config)
+
+    radio = await cg.get_variable(config[CONF_RADIO])
+    cg.add(var.set_radio(radio))
+    if params := _lora_params(config[CONF_RADIO]):
+        cg.add(var.set_lora_params(*params))
+
+    cg.add(var.set_node_name(config[CONF_NAME]))
+    cg.add(var.set_role(config[CONF_ROLE]))
+    if CONF_LATITUDE in config:
+        cg.add(var.set_position(config[CONF_LATITUDE], config[CONF_LONGITUDE]))
+    if CONF_PRIVATE_KEY in config:
+        cg.add(var.set_private_key(config[CONF_PRIVATE_KEY]))
+    interval = config[CONF_ADVERT_INTERVAL]
+    cg.add(var.set_advert_interval(0 if interval == "never" else interval.total_milliseconds))
+    cg.add(var.set_airtime_factor(config[CONF_AIRTIME_FACTOR]))
+    for ch in config[CONF_CHANNELS]:
+        cg.add(var.add_channel(ch[CONF_NAME], ch[CONF_KEY]))
+
+    for conf in config.get(CONF_ON_MESSAGE, []):
+        trigger = cg.new_Pvariable(conf[CONF_TRIGGER_ID], var)
+        await automation.build_automation(
+            trigger,
+            [(cg.std_string, "sender"), (cg.std_string, "channel"), (cg.std_string, "text")],
+            conf,
+        )
+
+    # MeshCore sources as a local library (its library.json exports the src, compat and ed25519
+    # include dirs); the table sizes are global defines so both sides agree on the class layout.
+    cg.add_library("MeshCore-ESPHome", None, f"symlink://{LIB_DIR}")
+    cg.add_build_flag(f"-DMAX_CONTACTS={config[CONF_MAX_CONTACTS]}")
+    cg.add_build_flag(f"-DMAX_GROUP_CHANNELS={MAX_CHANNELS}")
+
+
+@automation.register_action(
+    "meshcore.send_message",
+    SendMessageAction,
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(MeshCoreComponent),
+            cv.Required(CONF_TEXT): cv.templatable(cv.string),
+            cv.Exclusive(CONF_TO, "dest"): cv.templatable(cv.string),
+            cv.Exclusive(CONF_CHANNEL, "dest"): cv.templatable(cv.string),
+        }
+    ),
+    synchronous=True,
+)
+async def send_message_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_ID])
+    cg.add(var.set_text(await cg.templatable(config[CONF_TEXT], args, cg.std_string)))
+    if CONF_TO in config:
+        cg.add(var.set_to(await cg.templatable(config[CONF_TO], args, cg.std_string)))
+    if CONF_CHANNEL in config:
+        cg.add(var.set_channel(await cg.templatable(config[CONF_CHANNEL], args, cg.std_string)))
+    return var
+
+
+@automation.register_action(
+    "meshcore.send_advert",
+    SendAdvertAction,
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(MeshCoreComponent),
+            cv.Optional(CONF_FLOOD, default=True): cv.templatable(cv.boolean),
+        }
+    ),
+    synchronous=True,
+)
+async def send_advert_to_code(config, action_id, template_arg, args):
+    var = cg.new_Pvariable(action_id, template_arg)
+    await cg.register_parented(var, config[CONF_ID])
+    cg.add(var.set_flood(await cg.templatable(config[CONF_FLOOD], args, bool)))
+    return var

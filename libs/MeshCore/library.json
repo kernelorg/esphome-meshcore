@@ -1,0 +1,23 @@
+{
+  "name": "MeshCore-ESPHome",
+  "version": "1.18.0",
+  "description": "MeshCore core and chat helpers (unmodified, see UPSTREAM) with an ESP-IDF implementation of the Arduino/Crypto API they use.",
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "espressif32",
+  "dependencies": {
+    "densaugeo/base64": "1.4.0"
+  },
+  "build": {
+    "srcDir": ".",
+    "includeDir": "src",
+    "srcFilter": [
+      "+<src/*.cpp>",
+      "+<src/helpers/*.cpp>",
+      "+<ed25519/*.c>",
+      "+<compat/*.cpp>"
+    ],
+    "flags": ["-Isrc", "-Icompat", "-Ied25519", "-DED25519_NO_SEED", "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-Wno-format"],
+    "libLDFMode": "off"
+  }
+}
