@@ -248,7 +248,9 @@ async def to_code(config):
             ("CONFIG_BT_NIMBLE_NVS_PERSIST", True),
             ("CONFIG_BT_NIMBLE_SM_SC", True),
             ("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU", 256),
-            ("CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL", True),
+            ("CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_INTERNAL", True),
+            # a sleeping controller loses phones that keep tight receive windows (Samsung): link timeouts
+            ("CONFIG_BTDM_CTRL_MODEM_SLEEP", False),  # controller buffers must not be in PSRAM
         ):
             add_idf_sdkconfig_option(opt, val)
     if CONF_BATTERY_VOLTAGE in config:

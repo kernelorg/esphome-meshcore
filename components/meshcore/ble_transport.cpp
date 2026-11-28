@@ -115,8 +115,10 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         g.conn = event->connect.conn_handle;
         g.encrypted = false;
         g.subscribed = false;
-        ESP_LOGI(TAG, "Connected, waiting for pairing/encryption");
-        ble_gap_security_initiate(event->connect.conn_handle);  // ask the phone to pair or re-encrypt
+        if (ble_gap_conn_find(event->connect.conn_handle, &desc) == 0)
+          ESP_LOGI(TAG, "Connected (interval %u x1.25 ms, timeout %u x10 ms)", desc.conn_itvl,
+                   desc.supervision_timeout);
+        ble_gap_security_initiate(event->connect.conn_handle);  // pair a new phone, re-encrypt a bonded one
       } else {
         g.adv_restart = true;
       }
@@ -164,8 +166,17 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
         ESP_LOGD(TAG, "Notifications %s", g.subscribed ? "on" : "off");
       }
       return 0;
+    case BLE_GAP_EVENT_CONN_UPDATE:
+      if (ble_gap_conn_find(event->conn_update.conn_handle, &desc) == 0)
+        ESP_LOGD(TAG, "Connection update (status %d): interval %u x1.25 ms, latency %u, timeout %u x10 ms",
+                 event->conn_update.status, desc.conn_itvl, desc.conn_latency, desc.supervision_timeout);
+      return 0;
+    case BLE_GAP_EVENT_CONN_UPDATE_REQ:
+      ESP_LOGD(TAG, "Phone asks for interval %u-%u, timeout %u", event->conn_update_req.peer_params->itvl_min,
+               event->conn_update_req.peer_params->itvl_max, event->conn_update_req.peer_params->supervision_timeout);
+      return 0;
     case BLE_GAP_EVENT_MTU:
-      ESP_LOGD(TAG, "MTU %u", event->mtu.value);
+      ESP_LOGI(TAG, "MTU %u", event->mtu.value);
       return 0;
     default:
       return 0;
@@ -285,6 +296,9 @@ size_t BleTransport::loop(uint8_t *dest) {
     tx_q.clear();
   } else if (!tx_q.empty() && now - last_write >= WRITE_MIN_INTERVAL_MS) {
     const RxFrame &f = tx_q.front();
+    uint16_t mtu = ble_att_mtu(g.conn);
+    if (mtu != 0 && f.len + 3 > mtu)
+      ESP_LOGW(TAG, "Frame of %u bytes does not fit MTU %u (the app should request a larger MTU)", f.len, mtu);
     struct os_mbuf *om = ble_hs_mbuf_from_flat(f.buf, f.len);
     if (om != nullptr && ble_gatts_notify_custom(g.conn, g.tx_handle, om) == 0) {
       tx_q.pop_front();
