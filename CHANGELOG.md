@@ -16,4 +16,6 @@ First version.
 - `tcp_port`: MeshCore app connection over TCP (companion protocol v14, as upstream `companion_radio`):
   contacts, messages and offline queue, channels, adverts, login/status/telemetry/binary requests,
   trace, path discovery, signing, stats; status CLI commands (Wi-Fi, IP, radio, battery, version).
-- `battery_voltage`: a voltage sensor reported to the app.
+- `battery_voltage`: a voltage sensor reported to the app (last valid reading kept).
+- `ble`: MeshCore app over Bluetooth LE (Nordic UART service, static PIN with bonding, NimBLE).
+- CLI `set wifi.enabled 0|1` switches Wi-Fi from the app, kept across reboots.

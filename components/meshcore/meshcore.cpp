@@ -7,6 +7,10 @@
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
 
+#ifdef USE_WIFI
+#include "esphome/components/wifi/wifi_component.h"
+#endif
+
 #include <esp_random.h>
 #include <cmath>
 #include <ctime>
@@ -217,9 +221,36 @@ void MeshCoreComponent::setup() {
 
   this->load_contacts_();
 
-  if (this->tcp_ != nullptr)
-    this->mesh_->set_transport(this->tcp_);  // the port opens in loop(), once the network is up
+#ifdef USE_MESHCORE_BLE
+  if (this->ble_ != nullptr) {
+    this->ble_->setup();
+    this->mesh_->set_ble_pin(this->ble_->pin());
+  }
+#endif
+  // the TCP port opens in loop(), once the network is up
 }
+
+#ifdef USE_WIFI
+// Wi-Fi can be switched from the app (CLI "set wifi.enabled"), e.g. off for a portable node and on for OTA;
+// the choice is kept in NVS and wins over the YAML enable_on_boot
+bool MeshCoreComponent::wifi_enabled() const {
+  return wifi::global_wifi_component != nullptr && !wifi::global_wifi_component->is_disabled();
+}
+
+void MeshCoreComponent::set_wifi_enabled(bool on) {
+  if (wifi::global_wifi_component == nullptr)
+    return;
+  uint8_t v = on ? 1 : 2;
+  this->wifi_pref_.save(&v);
+  global_preferences->sync();
+  if (on) {
+    wifi::global_wifi_component->enable();
+  } else {
+    wifi::global_wifi_component->disable();
+  }
+  ESP_LOGI(TAG, "Wi-Fi %s by the app", on ? "enabled" : "disabled");
+}
+#endif
 
 void MeshCoreComponent::reset_contacts_storage() {
   auto *stored = new StoredContacts();
@@ -318,15 +349,40 @@ void MeshCoreComponent::loop() {
   if (this->mesh_ == nullptr)
     return;
   this->mesh_->loop();
-  if (this->tcp_ != nullptr) {
-    bool was = this->tcp_->connected();
-    size_t len = this->tcp_->loop(this->frame_buf_);
-    if (len > 0)
-      this->mesh_->handle_frame(this->frame_buf_, len);
-    if (was && !this->tcp_->connected())
-      this->mesh_->app_disconnected();
-    this->mesh_->companion_loop();
+#ifdef USE_WIFI
+  if (!this->wifi_restored_ && wifi::global_wifi_component != nullptr) {
+    this->wifi_restored_ = true;
+    this->wifi_pref_ = global_preferences->make_preference<uint8_t>(fnv1_hash("meshcore_wifi"), true);
+    uint8_t v = 0;
+    if (this->wifi_pref_.load(&v) && v != 0) {
+      bool on = v == 1;
+      if (on != this->wifi_enabled()) {
+        ESP_LOGI(TAG, "Wi-Fi %s (set from the app)", on ? "on" : "off");
+        if (on)
+          wifi::global_wifi_component->enable();
+        else
+          wifi::global_wifi_component->disable();
+      }
+    }
   }
+#endif
+  // one app at a time: replies go to the transport the last command came from
+  for (FrameTransport *t : this->transports_) {
+    bool was = t->connected();
+    size_t len = t->loop(this->frame_buf_);
+    if (len > 0) {
+      if (this->active_ != t) {
+        this->active_ = t;
+        this->mesh_->set_transport(t);
+        this->mesh_->app_disconnected();  // a contact list in progress belonged to the other app
+      }
+      this->mesh_->handle_frame(this->frame_buf_, len);
+    }
+    if (was && !t->connected() && t == this->active_)
+      this->mesh_->app_disconnected();
+  }
+  if (!this->transports_.empty())
+    this->mesh_->companion_loop();
 
   uint32_t now = millis();
   if (this->contacts_dirty_since_ != 0 && now - this->contacts_dirty_since_ > CONTACTS_SAVE_DELAY_MS) {
@@ -438,6 +494,11 @@ void MeshCoreComponent::dump_config() {
     ESP_LOGCONFIG(TAG, "  Contacts: %d of %d", this->mesh_->getNumContacts(), MAX_CONTACTS);
   if (this->tcp_ != nullptr)
     ESP_LOGCONFIG(TAG, "  App (companion) TCP port: %u", this->tcp_->port());
+#ifdef USE_MESHCORE_BLE
+  if (this->ble_ != nullptr)
+    ESP_LOGCONFIG(TAG, "  App (companion) BLE: '%s', PIN %06" PRIu32, this->ble_->device_name().c_str(),
+                  this->ble_->pin());
+#endif
 }
 
 }  // namespace meshcore

@@ -37,6 +37,8 @@ CONF_TEXT = "text"
 CONF_FLOOD = "flood"
 CONF_TCP_PORT = "tcp_port"
 CONF_BATTERY_VOLTAGE = "battery_voltage"
+CONF_BLE = "ble"
+CONF_PIN = "pin"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -133,6 +135,12 @@ CONFIG_SCHEMA = cv.Schema(
         ),
         cv.Optional(CONF_TCP_PORT): cv.port,
         cv.Optional(CONF_BATTERY_VOLTAGE): cv.use_id(sensor.Sensor),
+        cv.Optional(CONF_BLE): cv.Schema(
+            {
+                cv.Optional(CONF_NAME): cv.All(cv.string_strict, cv.Length(min=1, max=29)),
+                cv.Optional(CONF_PIN, default=123456): cv.int_range(min=100000, max=999999),
+            }
+        ),
         cv.Optional(CONF_ON_MESSAGE): automation.validate_automation(
             {cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(MessageTrigger)}
         ),
@@ -164,6 +172,8 @@ def _final_validate(config):
     full = fv.full_config.get()
     if CONF_TCP_PORT in config and not any(k in full for k in ("wifi", "ethernet", "openthread")):
         raise cv.Invalid("tcp_port needs a network component (wifi: or ethernet:)")
+    if CONF_BLE in config and any(k in full for k in ("esp32_ble", "esp32_ble_tracker", "esp32_ble_server")):
+        raise cv.Invalid("meshcore ble uses its own NimBLE stack and cannot run next to esp32_ble components")
     return config
 
 
@@ -213,6 +223,34 @@ async def to_code(config):
         cg.add(var.set_radio_info(*info))
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
+    if (ble := config.get(CONF_BLE)) is not None:
+        from esphome.components.esp32 import add_idf_sdkconfig_option, include_builtin_idf_component
+
+        # the app looks for "MeshCore-..." devices, as upstream names them
+        ble_name = ble.get(CONF_NAME) or ("MeshCore-" + config[CONF_NAME])[:29]
+        cg.add_define("USE_MESHCORE_BLE")
+        cg.add(var.set_ble(ble_name, ble[CONF_PIN]))
+        include_builtin_idf_component("bt")
+        for opt, val in (
+            ("CONFIG_BT_ENABLED", True),
+            ("CONFIG_BT_NIMBLE_ENABLED", True),
+            ("CONFIG_BT_BLUEDROID_ENABLED", False),
+            ("CONFIG_BT_CONTROLLER_ENABLED", True),
+            ("CONFIG_BTDM_CTRL_MODE_BLE_ONLY", True),
+            ("CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY", False),
+            ("CONFIG_BTDM_CTRL_MODE_BTDM", False),
+            ("CONFIG_BT_NIMBLE_ROLE_CENTRAL", False),
+            ("CONFIG_BT_NIMBLE_ROLE_OBSERVER", False),
+            ("CONFIG_BT_NIMBLE_ROLE_PERIPHERAL", True),
+            ("CONFIG_BT_NIMBLE_ROLE_BROADCASTER", True),
+            ("CONFIG_BT_NIMBLE_MAX_CONNECTIONS", 1),
+            ("CONFIG_BT_NIMBLE_MAX_BONDS", 4),
+            ("CONFIG_BT_NIMBLE_NVS_PERSIST", True),
+            ("CONFIG_BT_NIMBLE_SM_SC", True),
+            ("CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU", 256),
+            ("CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL", True),
+        ):
+            add_idf_sdkconfig_option(opt, val)
     if CONF_BATTERY_VOLTAGE in config:
         cg.add(var.set_battery_sensor(await cg.get_variable(config[CONF_BATTERY_VOLTAGE])))
 

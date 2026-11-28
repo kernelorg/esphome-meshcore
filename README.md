@@ -72,6 +72,7 @@ meshcore:
 | `channels` | `Public` | up to 8 channels, see below |
 | `tcp_port` | — | TCP port for the MeshCore app (companion protocol, usually `5000`); needs `wifi:` or `ethernet:` |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V; reported to the app (battery, stats, own telemetry) |
+| `ble` | — | MeshCore app over Bluetooth LE: `pin` (default `123456`), `name` (default `MeshCore-<name>`) |
 | `on_message` | — | automation run for every received text message |
 
 ### MeshCore app over TCP
@@ -90,6 +91,22 @@ connected are kept (up to 32) and delivered when it connects.
 The radio, the identity and the node's type come from YAML. When the app changes the name,
 position, channels or contact settings, they apply until the next reboot; radio and TX power
 changes are refused unless they match the `sx126x` settings.
+
+### MeshCore app over Bluetooth
+
+```yaml
+meshcore:
+  ble:
+    pin: 123456
+```
+
+The node advertises as `MeshCore-<name>`; pair it from the app with the PIN. It uses its own NimBLE
+stack, so it cannot be combined with the `esp32_ble*` components; Wi-Fi and BLE work together.
+With both `ble` and `tcp_port`, replies go to the app that sent the last command.
+
+With `wifi:`, the app can switch Wi-Fi with the CLI command `set wifi.enabled 0` / `1`; the choice
+is kept across reboots. Useful for a portable node: Wi-Fi off saves power and frees ADC2 pins
+(an ESP32 cannot read ADC2 while Wi-Fi runs), Wi-Fi on for OTA.
 
 ### Channels
 

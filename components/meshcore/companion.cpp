@@ -656,7 +656,7 @@ void EsphomeMesh::onSendTimeout() { ESP_LOGD(TAG, "Send timeout"); }
 
 void EsphomeMesh::companion_loop() {
   // the contact list goes out one contact per loop, like upstream
-  if (!this->iter_started_ || !this->app_connected_())
+  if (!this->iter_started_ || !this->app_connected_() || this->app_busy_())
     return;
   ContactInfo c;
   if (this->iter_.hasNext(this, c)) {
@@ -696,9 +696,17 @@ void EsphomeMesh::handle_cli_(const char *cmd, char *reply, size_t size) {
 #endif
   } else if (strcmp(cmd, "get wifi.enabled") == 0) {
 #ifdef USE_WIFI
-    snprintf(reply, size, "> 1");
+    snprintf(reply, size, "> %d", p->wifi_enabled() ? 1 : 0);
 #else
     snprintf(reply, size, "> 0");
+#endif
+  } else if (strncmp(cmd, "set wifi.enabled ", 17) == 0) {
+#ifdef USE_WIFI
+    bool on = cmd[17] == '1';
+    p->set_wifi_enabled(on);
+    snprintf(reply, size, "> wifi.enabled is now %d (applied now, kept across reboots)", on ? 1 : 0);
+#else
+    snprintf(reply, size, "Error, no wifi: in YAML");
 #endif
   } else if (strcmp(cmd, "get wifi.ssid") == 0) {
 #ifdef USE_WIFI

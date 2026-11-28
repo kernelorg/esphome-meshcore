@@ -121,7 +121,32 @@ class FrameTransport {
  public:
   virtual bool connected() const = 0;
   virtual void write_frame(const uint8_t *data, size_t len) = 0;
+  virtual bool busy() const { return false; }  // true while frames are still waiting to go out
+  // reads a complete frame into dest (MAX_FRAME_SIZE + 1 bytes), returns its length or 0
+  virtual size_t loop(uint8_t *dest) = 0;
+  virtual const char *name() const = 0;
 };
+
+#ifdef USE_MESHCORE_BLE
+// Companion protocol over BLE, as MeshCore's SerialBLEInterface: Nordic UART service, one frame per
+// write / notification, bonding with a static PIN (passkey entry on the phone). NimBLE host.
+class BleTransport : public FrameTransport {
+ public:
+  BleTransport(const std::string &name, uint32_t pin) : name_(name), pin_(pin) {}
+  void setup();
+  size_t loop(uint8_t *dest) override;
+  bool connected() const override;
+  void write_frame(const uint8_t *data, size_t len) override;
+  bool busy() const override;
+  const char *name() const override { return "BLE"; }
+  uint32_t pin() const { return this->pin_; }
+  const std::string &device_name() const { return this->name_; }
+
+ protected:
+  std::string name_;
+  uint32_t pin_;
+};
+#endif
 
 // Companion protocol over TCP, framed as in MeshCore's SerialWifiInterface:
 // app -> node '<' len_lo len_hi data, node -> app '>' len_lo len_hi data. One client; a new one replaces it.
@@ -129,10 +154,11 @@ class TcpTransport : public FrameTransport {
  public:
   explicit TcpTransport(uint16_t port) : port_(port) {}
   void setup();  // opens the listening socket; loop() calls it once the network is up
-  // reads a complete frame into dest (MAX_FRAME_SIZE + 1 bytes), returns its length or 0
-  size_t loop(uint8_t *dest);
+  size_t loop(uint8_t *dest) override;
   bool connected() const override { return this->client_fd_ >= 0; }
   void write_frame(const uint8_t *data, size_t len) override;
+  bool busy() const override { return this->tx_.size() > 2048; }
+  const char *name() const override { return "TCP"; }
   uint16_t port() const { return this->port_; }
 
  protected:
@@ -164,6 +190,7 @@ class EsphomeMesh : public BaseChatMesh {
 
   // companion protocol
   void set_transport(FrameTransport *t) { this->transport_ = t; }
+  void set_ble_pin(uint32_t pin) { this->ble_pin_ = pin; }
   void handle_frame(uint8_t *frame, size_t len);  // frame has room for a terminating 0
   void companion_loop();
   void app_disconnected() { this->iter_started_ = false; }
@@ -214,6 +241,7 @@ class EsphomeMesh : public BaseChatMesh {
 
   // companion helpers
   bool app_connected_() const { return this->transport_ != nullptr && this->transport_->connected(); }
+  bool app_busy_() const { return this->transport_ != nullptr && this->transport_->busy(); }
   void write_(const uint8_t *data, size_t len) {
     if (this->transport_ != nullptr)
       this->transport_->write_frame(data, len);
@@ -304,7 +332,12 @@ class MeshCoreComponent : public Component {
     this->freq_hz_ = freq_hz;
     this->tx_power_ = tx_power;
   }
-  void set_tcp_port(uint16_t port) { this->tcp_ = new TcpTransport(port); }
+  void set_tcp_port(uint16_t port) { this->transports_.push_back(this->tcp_ = new TcpTransport(port)); }
+#ifdef USE_MESHCORE_BLE
+  void set_ble(const std::string &name, uint32_t pin) {
+    this->transports_.push_back(this->ble_ = new BleTransport(name, pin));
+  }
+#endif
   void add_channel(const std::string &name, const std::vector<uint8_t> &secret);
 
   // actions
@@ -336,16 +369,19 @@ class MeshCoreComponent : public Component {
   const EsphomeRadio &radio() const { return this->radio_; }
   void reset_contacts_storage();
 #ifdef USE_SENSOR
-  void set_battery_sensor(sensor::Sensor *s) { this->battery_sensor_ = s; }
-#endif
-  uint16_t battery_millivolts() const {
-#ifdef USE_SENSOR
-    if (this->battery_sensor_ != nullptr && this->battery_sensor_->has_state() &&
-        !std::isnan(this->battery_sensor_->get_state()))
-      return (uint16_t) std::lround(this->battery_sensor_->get_state() * 1000.0f);
-#endif
-    return 0;
+  // the last valid reading is kept: an ADC2 pin cannot be read while Wi-Fi is on
+  void set_battery_sensor(sensor::Sensor *s) {
+    s->add_on_state_callback([this](float v) {
+      if (!std::isnan(v))
+        this->battery_mv_ = (uint16_t) std::lround(v * 1000.0f);
+    });
   }
+#endif
+  uint16_t battery_millivolts() const { return this->battery_mv_; }
+#ifdef USE_WIFI
+  bool wifi_enabled() const;
+  void set_wifi_enabled(bool on);
+#endif
 
   std::string public_key_hex() const;
 
@@ -374,8 +410,15 @@ class MeshCoreComponent : public Component {
   uint32_t freq_hz_{869618000};
   int8_t tx_power_{22};
   TcpTransport *tcp_{nullptr};
-#ifdef USE_SENSOR
-  sensor::Sensor *battery_sensor_{nullptr};
+#ifdef USE_MESHCORE_BLE
+  BleTransport *ble_{nullptr};
+#endif
+  std::vector<FrameTransport *> transports_;
+  FrameTransport *active_{nullptr};
+  uint16_t battery_mv_{0};
+#ifdef USE_WIFI
+  ESPPreferenceObject wifi_pref_;
+  bool wifi_restored_{false};
 #endif
   uint8_t frame_buf_[MAX_FRAME_SIZE + 4];
   struct ChannelConf {
