@@ -137,28 +137,6 @@ void HashTables::clear(const mesh::Packet *packet) {
 
 // ---------------------------------------------------------------- mesh callbacks
 
-static const char *adv_type_name(uint8_t type) {
-  switch (type) {
-    case ADV_TYPE_CHAT:
-      return "chat";
-    case ADV_TYPE_REPEATER:
-      return "repeater";
-    case ADV_TYPE_ROOM:
-      return "room";
-    case ADV_TYPE_SENSOR:
-      return "sensor";
-    default:
-      return "?";
-  }
-}
-
-static std::string hex_prefix(const uint8_t *key, size_t len = 4) {
-  char buf[2 * 8 + 1];
-  len = std::min<size_t>(len, 8);
-  mesh::Utils::toHex(buf, key, len);
-  return buf;
-}
-
 mesh::Packet *EsphomeMesh::create_advert(uint8_t type, const char *name, bool with_pos, double lat, double lon) {
   uint8_t app_data[MAX_ADVERT_DATA_SIZE];
   uint8_t len;
@@ -189,72 +167,6 @@ void EsphomeMesh::logTx(mesh::Packet *packet, int len) {
 
 void EsphomeMesh::logTxFail(mesh::Packet *packet, int len) {
   ESP_LOGW(TAG, "TX failed len=%d type=%d", len, packet->getPayloadType());
-}
-
-void EsphomeMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t *path) {
-  ESP_LOGI(TAG, "%s %s '%s' [%s], %u hop(s)", is_new ? "New" : "Advert from", adv_type_name(contact.type),
-           contact.name, hex_prefix(contact.id.pub_key).c_str(), (unsigned) (path_len & 63));
-  this->parent_->contacts_changed();
-}
-
-void EsphomeMesh::onContactPathUpdated(const ContactInfo &contact) {
-  ESP_LOGD(TAG, "Path to '%s' updated (%u hop(s))", contact.name, (unsigned) (contact.out_path_len & 63));
-  this->parent_->contacts_changed();
-}
-
-ContactInfo *EsphomeMesh::processAck(const uint8_t *data) {
-  if (this->expected_ack != 0 && memcmp(data, &this->expected_ack, 4) == 0) {
-    ESP_LOGI(TAG, "Message delivered (ACK %08" PRIx32 ")", this->expected_ack);
-    this->expected_ack = 0;
-  }
-  return nullptr;
-}
-
-void EsphomeMesh::onMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp,
-                                const char *text) {
-  ESP_LOGI(TAG, "Message from '%s': %s", contact.name, text);
-  this->parent_->on_message(contact.name, "", text);
-}
-
-void EsphomeMesh::onSignedMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp,
-                                      const uint8_t *sender_prefix, const char *text) {
-  ESP_LOGI(TAG, "Room '%s' [%s]: %s", contact.name, hex_prefix(sender_prefix).c_str(), text);
-  this->parent_->on_message(contact.name, "", text);
-}
-
-void EsphomeMesh::onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
-                                       const char *text) {
-  std::string name = "?";
-  int idx = this->findChannelIdx(channel);
-  ChannelDetails details;
-  if (idx >= 0 && this->getChannel(idx, details))
-    name = details.name;
-  // channel text is "<sender>: <message>"
-  std::string sender, msg = text;
-  const char *sep = strstr(text, ": ");
-  if (sep != nullptr) {
-    sender.assign(text, sep - text);
-    msg = sep + 2;
-  }
-  ESP_LOGI(TAG, "[%s] %s: %s (%u hop(s))", name.c_str(), sender.c_str(), msg.c_str(),
-           (unsigned) pkt->getPathHashCount());
-  this->parent_->on_message(sender, name, msg);
-}
-
-// as MeshCore's chat examples
-uint32_t EsphomeMesh::calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const {
-  return 500 + 16.0f * pkt_airtime_millis;
-}
-
-uint32_t EsphomeMesh::calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, uint8_t path_len) const {
-  return 500 + (pkt_airtime_millis * 6.0f + 250) * ((path_len & 63) + 1);
-}
-
-void EsphomeMesh::onSendTimeout() {
-  if (this->expected_ack != 0) {
-    ESP_LOGW(TAG, "No ACK for the last message");
-    this->expected_ack = 0;
-  }
 }
 
 // ---------------------------------------------------------------- component
@@ -304,6 +216,21 @@ void MeshCoreComponent::setup() {
   }
 
   this->load_contacts_();
+
+  if (this->tcp_ != nullptr) {
+    this->tcp_->setup();
+    this->mesh_->set_transport(this->tcp_);
+  }
+}
+
+void MeshCoreComponent::reset_contacts_storage() {
+  auto *stored = new StoredContacts();
+  memset(stored, 0, sizeof(*stored));
+  stored->version = CONTACTS_VERSION;
+  this->contacts_pref_.save(stored);
+  global_preferences->sync();
+  delete stored;
+  this->contacts_dirty_since_ = 0;
 }
 
 void MeshCoreComponent::load_identity_() {
@@ -393,6 +320,15 @@ void MeshCoreComponent::loop() {
   if (this->mesh_ == nullptr)
     return;
   this->mesh_->loop();
+  if (this->tcp_ != nullptr) {
+    bool was = this->tcp_->connected();
+    size_t len = this->tcp_->loop(this->frame_buf_);
+    if (len > 0)
+      this->mesh_->handle_frame(this->frame_buf_, len);
+    if (was && !this->tcp_->connected())
+      this->mesh_->app_disconnected();
+    this->mesh_->companion_loop();
+  }
 
   uint32_t now = millis();
   if (this->contacts_dirty_since_ != 0 && now - this->contacts_dirty_since_ > CONTACTS_SAVE_DELAY_MS) {
@@ -474,9 +410,9 @@ bool MeshCoreComponent::send_direct_message(const std::string &to, const std::st
     return false;
   }
   std::string msg = text.substr(0, MAX_TEXT_LEN);
-  uint32_t est_timeout;
-  int r = this->mesh_->sendMessage(*c, this->rtc_.getCurrentTime(), 0, msg.c_str(), this->mesh_->expected_ack,
-                                   est_timeout);
+  uint32_t est_timeout, ack = 0;
+  int r = this->mesh_->sendMessage(*c, this->rtc_.getCurrentTime(), 0, msg.c_str(), ack, est_timeout);
+  this->mesh_->track_ack(ack, c);
   ESP_LOGI(TAG, "To '%s': %s (%s)", c->name, msg.c_str(),
            r == MSG_SEND_SENT_DIRECT ? "direct" : r == MSG_SEND_SENT_FLOOD ? "flood" : "failed");
   return r != MSG_SEND_FAILED;
@@ -502,6 +438,8 @@ void MeshCoreComponent::dump_config() {
     ESP_LOGCONFIG(TAG, "  Channel: %s (%u-bit key)", cc.name.c_str(), (unsigned) cc.secret.size() * 8);
   if (this->mesh_ != nullptr)
     ESP_LOGCONFIG(TAG, "  Contacts: %d of %d", this->mesh_->getNumContacts(), MAX_CONTACTS);
+  if (this->tcp_ != nullptr)
+    ESP_LOGCONFIG(TAG, "  App (companion) TCP port: %u", this->tcp_->port());
 }
 
 }  // namespace meshcore

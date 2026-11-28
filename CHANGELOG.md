@@ -13,3 +13,6 @@ First version.
 - Contacts from adverts, saved in NVS; direct messages with ACK; group channels (`Public`, `#hashtag`, own key).
 - `repeater` role.
 - `on_message` trigger; `meshcore.send_message` and `meshcore.send_advert` actions.
+- `tcp_port`: MeshCore app connection over TCP (companion protocol v14, as upstream `companion_radio`):
+  contacts, messages and offline queue, channels, adverts, login/status/telemetry/binary requests,
+  trace, path discovery, signing, stats.

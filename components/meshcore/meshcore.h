@@ -7,6 +7,7 @@
 #include "esphome/components/sx126x/sx126x.h"
 
 #include <Mesh.h>
+#include <helpers/BaseSerialInterface.h>
 #include <helpers/BaseChatMesh.h>
 #include <helpers/StaticPoolPacketManager.h>
 
@@ -44,6 +45,9 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   void on_packet(const std::vector<uint8_t> &packet, float rssi, float snr) override;
 
   uint32_t rx_count() const { return this->rx_count_; }
+  uint32_t bandwidth_hz() const { return this->bw_hz_; }
+  uint8_t spreading_factor() const { return this->sf_; }
+  uint8_t coding_rate() const { return this->cr_; }
   uint32_t tx_count() const { return this->tx_count_; }
 
  protected:
@@ -108,7 +112,38 @@ enum Role : uint8_t { ROLE_CLIENT = 0, ROLE_REPEATER = 1 };
 
 class MeshCoreComponent;
 
-// BaseChatMesh with the callbacks routed back to the ESPHome component
+// Where companion-protocol frames go: the app connection (TCP now, BLE later)
+class FrameTransport {
+ public:
+  virtual bool connected() const = 0;
+  virtual void write_frame(const uint8_t *data, size_t len) = 0;
+};
+
+// Companion protocol over TCP, framed as in MeshCore's SerialWifiInterface:
+// app -> node '<' len_lo len_hi data, node -> app '>' len_lo len_hi data. One client; a new one replaces it.
+class TcpTransport : public FrameTransport {
+ public:
+  explicit TcpTransport(uint16_t port) : port_(port) {}
+  void setup();
+  // reads a complete frame into dest (MAX_FRAME_SIZE + 1 bytes), returns its length or 0
+  size_t loop(uint8_t *dest);
+  bool connected() const override { return this->client_fd_ >= 0; }
+  void write_frame(const uint8_t *data, size_t len) override;
+  uint16_t port() const { return this->port_; }
+
+ protected:
+  void close_client_(const char *why);
+  void flush_();
+  uint16_t port_;
+  int listen_fd_{-1};
+  int client_fd_{-1};
+  uint32_t last_rx_{0};
+  std::vector<uint8_t> rx_;
+  std::vector<uint8_t> tx_;
+};
+
+// BaseChatMesh with the callbacks routed back to the ESPHome component, and the companion protocol
+// (examples/companion_radio in MeshCore) that the MeshCore apps speak
 class EsphomeMesh : public BaseChatMesh {
  public:
   EsphomeMesh(MeshCoreComponent *parent, mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng,
@@ -120,26 +155,37 @@ class EsphomeMesh : public BaseChatMesh {
   mesh::Packet *create_advert(uint8_t type, const char *name, bool with_pos, double lat, double lon);
   void send_flood(mesh::Packet *pkt, uint32_t delay = 0) { this->sendFlood(pkt, delay); }
   void send_zero_hop(mesh::Packet *pkt, uint32_t delay = 0) { this->sendZeroHop(pkt, delay); }
-  int num_contacts_raw() const { return this->getNumContacts(); }
+  void track_ack(uint32_t ack, ContactInfo *contact);
 
-  uint32_t expected_ack{0};
+  // companion protocol
+  void set_transport(FrameTransport *t) { this->transport_ = t; }
+  void handle_frame(uint8_t *frame, size_t len);  // frame has room for a terminating 0
+  void companion_loop();
+  void app_disconnected() { this->iter_started_ = false; }
 
  protected:
   float getAirtimeBudgetFactor() const override;
   bool allowPacketForward(const mesh::Packet *packet) override;
+  void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
   void logRx(mesh::Packet *packet, int len, float score) override;
   void logTx(mesh::Packet *packet, int len) override;
   void logTxFail(mesh::Packet *packet, int len) override;
 
+  bool isAutoAddEnabled() const override { return (this->manual_add_contacts_ & 1) == 0; }
+  bool shouldAutoAddContactType(uint8_t type) const override;
+  bool shouldOverwriteWhenFull() const override { return (this->autoadd_config_ & 0x01) != 0; }
+  uint8_t getAutoAddMaxHops() const override { return this->autoadd_max_hops_; }
+  void onContactOverwrite(const uint8_t *pub_key) override;
+  void onContactsFull() override;
   void onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t *path) override;
   ContactInfo *processAck(const uint8_t *data) override;
   void onContactPathUpdated(const ContactInfo &contact) override;
   void onMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp,
                      const char *text) override;
   void onCommandDataRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp,
-                         const char *text) override {}
+                         const char *text) override;
   void onCLICommandRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp, const char *text,
-                        char *reply) override {}
+                        char *reply) override;
   void onSignedMessageRecv(const ContactInfo &contact, mesh::Packet *pkt, uint32_t sender_timestamp,
                            const uint8_t *sender_prefix, const char *text) override;
   uint32_t calcFloodTimeoutMillisFor(uint32_t pkt_airtime_millis) const override;
@@ -147,13 +193,83 @@ class EsphomeMesh : public BaseChatMesh {
   void onSendTimeout() override;
   void onChannelMessageRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t timestamp,
                             const char *text) override;
+  void onChannelDataRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint16_t data_type,
+                         const uint8_t *data, size_t data_len) override;
   uint8_t onContactRequest(const ContactInfo &contact, uint32_t sender_timestamp, const uint8_t *data, uint8_t len,
                            uint8_t *reply) override {
     return 0;
   }
-  void onContactResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len) override {}
+  void onContactResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len) override;
+  bool onContactPathRecv(ContactInfo &from, uint8_t *in_path, uint8_t in_path_len, uint8_t *out_path,
+                         uint8_t out_path_len, uint8_t extra_type, uint8_t *extra, uint8_t extra_len) override;
+  void onTraceRecv(mesh::Packet *packet, uint32_t tag, uint32_t auth_code, uint8_t flags, const uint8_t *path_snrs,
+                   const uint8_t *path_hashes, uint8_t path_len) override;
+  void onRawDataRecv(mesh::Packet *packet) override;
+  void onControlDataRecv(mesh::Packet *packet) override;
+
+  // companion helpers
+  bool app_connected_() const { return this->transport_ != nullptr && this->transport_->connected(); }
+  void write_(const uint8_t *data, size_t len) {
+    if (this->transport_ != nullptr)
+      this->transport_->write_frame(data, len);
+  }
+  void write_ok_();
+  void write_err_(uint8_t code);
+  void write_contact_(uint8_t code, const ContactInfo &contact);
+  void write_sent_(int result, uint32_t tag, uint32_t est_timeout);
+  void queue_frame_(const uint8_t *frame, size_t len);
+  void queue_contact_msg_(const ContactInfo &from, uint8_t txt_type, mesh::Packet *pkt, uint32_t ts,
+                          const uint8_t *extra, int extra_len, const char *text);
+  void update_contact_from_frame_(ContactInfo &c, uint32_t &last_mod, const uint8_t *frame, size_t len);
+  void clear_pending_() {
+    this->pending_login_ = this->pending_status_ = this->pending_telemetry_ = this->pending_req_ =
+        this->pending_discovery_ = 0;
+  }
 
   MeshCoreComponent *parent_;
+  FrameTransport *transport_{nullptr};
+  uint8_t out_[MAX_FRAME_SIZE + 4];
+
+  uint8_t app_ver_{0};
+  struct QueuedFrame {
+    uint8_t len;
+    bool channel;
+    uint8_t buf[MAX_FRAME_SIZE];
+  };
+  std::deque<QueuedFrame> offline_q_;
+  struct ExpectedAck {
+    uint32_t ack;
+    uint32_t sent;
+    ContactInfo *contact;
+  };
+  static constexpr int ACK_TABLE_SIZE = 8;
+  ExpectedAck acks_[ACK_TABLE_SIZE]{};
+  int next_ack_{0};
+  bool iter_started_{false};
+  ContactsIterator iter_{0};
+  uint32_t iter_since_{0};
+  uint32_t iter_most_recent_{0};
+  uint32_t pending_login_{0}, pending_status_{0}, pending_telemetry_{0}, pending_req_{0}, pending_discovery_{0};
+  std::vector<uint8_t> sign_data_;
+  bool signing_{false};
+  struct AdvertPath {
+    uint8_t prefix[7];
+    char name[32];
+    uint32_t recv_timestamp;
+    uint8_t path_len;
+    uint8_t path[MAX_PATH_SIZE];
+  };
+  static constexpr int ADVERT_PATHS = 16;
+  AdvertPath advert_paths_[ADVERT_PATHS]{};
+  // app settings kept while running (the YAML stays the source for the radio and identity)
+  uint8_t manual_add_contacts_{0};
+  uint8_t autoadd_config_{0};
+  uint8_t autoadd_max_hops_{0};
+  uint8_t advert_loc_policy_{1};
+  uint8_t multi_acks_{0};
+  uint8_t telemetry_modes_{0};
+  float rx_delay_base_{0};
+  uint32_t ble_pin_{0};
 };
 
 class MeshCoreComponent : public Component {
@@ -178,6 +294,11 @@ class MeshCoreComponent : public Component {
   void set_advert_interval(uint32_t ms) { this->advert_interval_ms_ = ms; }
   void set_airtime_factor(float f) { this->airtime_factor_ = f; }
   void set_build_time(uint32_t t) { this->rtc_.set_base(t); }
+  void set_radio_info(uint32_t freq_hz, int8_t tx_power) {
+    this->freq_hz_ = freq_hz;
+    this->tx_power_ = tx_power;
+  }
+  void set_tcp_port(uint16_t port) { this->tcp_ = new TcpTransport(port); }
   void add_channel(const std::string &name, const std::vector<uint8_t> &secret);
 
   // actions
@@ -196,6 +317,18 @@ class MeshCoreComponent : public Component {
   void contacts_changed() { this->contacts_dirty_since_ = millis() | 1; }
   Role role() const { return this->role_; }
   float airtime_factor() const { return this->airtime_factor_; }
+  void set_airtime_factor_runtime(float f) { this->airtime_factor_ = f; }
+
+  // for the companion protocol
+  const std::string &node_name() const { return this->node_name_; }
+  void set_node_name_runtime(const std::string &name) { this->node_name_ = name; }
+  bool has_position() const { return this->has_position_; }
+  double latitude() const { return this->lat_; }
+  double longitude() const { return this->lon_; }
+  uint32_t freq_hz() const { return this->freq_hz_; }
+  int8_t tx_power() const { return this->tx_power_; }
+  const EsphomeRadio &radio() const { return this->radio_; }
+  void reset_contacts_storage();
 
   std::string public_key_hex() const;
 
@@ -221,6 +354,10 @@ class MeshCoreComponent : public Component {
   std::vector<uint8_t> config_key_;
   uint32_t advert_interval_ms_{0};
   float airtime_factor_{1.0f};
+  uint32_t freq_hz_{869618000};
+  int8_t tx_power_{22};
+  TcpTransport *tcp_{nullptr};
+  uint8_t frame_buf_[MAX_FRAME_SIZE + 4];
   struct ChannelConf {
     std::string name;
     std::vector<uint8_t> secret;

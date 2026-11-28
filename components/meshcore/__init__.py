@@ -34,6 +34,7 @@ CONF_ON_MESSAGE = "on_message"
 CONF_TO = "to"
 CONF_TEXT = "text"
 CONF_FLOOD = "flood"
+CONF_TCP_PORT = "tcp_port"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -128,11 +129,42 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_CHANNELS, default=[{CONF_NAME: "Public"}]): cv.All(
             cv.ensure_list(CHANNEL_SCHEMA), cv.Length(max=MAX_CHANNELS), _unique_channels
         ),
+        cv.Optional(CONF_TCP_PORT): cv.port,
         cv.Optional(CONF_ON_MESSAGE): automation.validate_automation(
             {cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(MessageTrigger)}
         ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
+
+
+def _consume_sockets(config):
+    """Declare the app TCP sockets, so ESPHome sizes lwIP for them (listen, client, a replacing client)."""
+    if CONF_TCP_PORT not in config:
+        return config
+    try:
+        from esphome.components import socket as esp_socket
+
+        consume, kind = esp_socket.consume_sockets, esp_socket.SocketType
+    except (ImportError, AttributeError):  # older ESPHome: fixed socket limit
+        return config
+    consume(1, "meshcore_app", kind.TCP_LISTEN)(config)
+    consume(2, "meshcore_app", kind.TCP)(config)
+    return config
+
+
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, _consume_sockets)
+
+
+def _final_validate(config):
+    import esphome.final_validate as fv
+
+    full = fv.full_config.get()
+    if CONF_TCP_PORT in config and not any(k in full for k in ("wifi", "ethernet", "openthread")):
+        raise cv.Invalid("tcp_port needs a network component (wifi: or ethernet:)")
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 def _lora_params(radio_id):
@@ -157,6 +189,15 @@ def _lora_params(radio_id):
     return None
 
 
+def _radio_info(radio_id):
+    """Frequency (Hz) and TX power (dBm) of the radio, reported to the app."""
+    confs = CORE.config.get("sx126x", [])
+    for conf in confs if isinstance(confs, list) else [confs]:
+        if conf.get(CONF_ID) == radio_id:
+            return int(conf.get("frequency", 869618000)), int(conf.get("pa_power", 22))
+    return None
+
+
 async def to_code(config):
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
@@ -165,6 +206,10 @@ async def to_code(config):
     cg.add(var.set_radio(radio))
     if params := _lora_params(config[CONF_RADIO]):
         cg.add(var.set_lora_params(*params))
+    if info := _radio_info(config[CONF_RADIO]):
+        cg.add(var.set_radio_info(*info))
+    if CONF_TCP_PORT in config:
+        cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
 
     cg.add(var.set_node_name(config[CONF_NAME]))
     cg.add(var.set_role(config[CONF_ROLE]))

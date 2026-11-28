@@ -16,6 +16,8 @@ Arduino and Crypto calls they make on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS).
 - Group channels: `Public`, `#hashtag` channels and private channels with your own key.
 - `repeater` role: forwards flood and direct traffic like a MeshCore repeater.
 - `on_message` trigger and `meshcore.send_message` / `meshcore.send_advert` actions.
+- MeshCore app connection (companion protocol) over TCP: contacts, direct and channel messages,
+  repeater and room-server login, status, telemetry, trace and path discovery.
 
 ## Radio settings
 
@@ -68,7 +70,23 @@ meshcore:
 | `airtime_factor` | `1.0` | MeshCore's TX airtime budget factor |
 | `max_contacts` | `32` | size of the contact table (4–100) |
 | `channels` | `Public` | up to 8 channels, see below |
+| `tcp_port` | — | TCP port for the MeshCore app (companion protocol, usually `5000`); needs `wifi:` or `ethernet:` |
 | `on_message` | — | automation run for every received text message |
+
+### MeshCore app over TCP
+
+```yaml
+meshcore:
+  tcp_port: 5000
+```
+
+In the MeshCore app choose a TCP/IP connection and enter the node's IP address and port 5000.
+One app at a time: a new connection replaces the current one. Messages received while no app is
+connected are kept (up to 32) and delivered when it connects.
+
+The radio, the identity and the node's type come from YAML. When the app changes the name,
+position, channels or contact settings, they apply until the next reboot; radio and TX power
+changes are refused unless they match the `sx126x` settings.
 
 ### Channels
 
