@@ -15,4 +15,5 @@ First version.
 - `on_message` trigger; `meshcore.send_message` and `meshcore.send_advert` actions.
 - `tcp_port`: MeshCore app connection over TCP (companion protocol v14, as upstream `companion_radio`):
   contacts, messages and offline queue, channels, adverts, login/status/telemetry/binary requests,
-  trace, path discovery, signing, stats.
+  trace, path discovery, signing, stats; status CLI commands (Wi-Fi, IP, radio, battery, version).
+- `battery_voltage`: a voltage sensor reported to the app.

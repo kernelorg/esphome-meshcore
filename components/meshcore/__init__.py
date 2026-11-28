@@ -13,7 +13,7 @@ from pathlib import Path
 
 from esphome import automation
 import esphome.codegen as cg
-from esphome.components import sx126x
+from esphome.components import sensor, sx126x
 import esphome.config_validation as cv
 from esphome.const import CONF_CHANNEL, CONF_ID, CONF_KEY, CONF_NAME, CONF_TRIGGER_ID
 from esphome.core import CORE
@@ -36,6 +36,7 @@ CONF_TO = "to"
 CONF_TEXT = "text"
 CONF_FLOOD = "flood"
 CONF_TCP_PORT = "tcp_port"
+CONF_BATTERY_VOLTAGE = "battery_voltage"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -131,6 +132,7 @@ CONFIG_SCHEMA = cv.Schema(
             cv.ensure_list(CHANNEL_SCHEMA), cv.Length(max=MAX_CHANNELS), _unique_channels
         ),
         cv.Optional(CONF_TCP_PORT): cv.port,
+        cv.Optional(CONF_BATTERY_VOLTAGE): cv.use_id(sensor.Sensor),
         cv.Optional(CONF_ON_MESSAGE): automation.validate_automation(
             {cv.GenerateID(CONF_TRIGGER_ID): cv.declare_id(MessageTrigger)}
         ),
@@ -211,6 +213,8 @@ async def to_code(config):
         cg.add(var.set_radio_info(*info))
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
+    if CONF_BATTERY_VOLTAGE in config:
+        cg.add(var.set_battery_sensor(await cg.get_variable(config[CONF_BATTERY_VOLTAGE])))
 
     cg.add(var.set_node_name(config[CONF_NAME]))
     cg.add(var.set_role(config[CONF_ROLE]))

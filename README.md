@@ -71,6 +71,7 @@ meshcore:
 | `max_contacts` | `32` | size of the contact table (4–100) |
 | `channels` | `Public` | up to 8 channels, see below |
 | `tcp_port` | — | TCP port for the MeshCore app (companion protocol, usually `5000`); needs `wifi:` or `ethernet:` |
+| `battery_voltage` | — | id of a `sensor` with the battery voltage in V; reported to the app (battery, stats, own telemetry) |
 | `on_message` | — | automation run for every received text message |
 
 ### MeshCore app over TCP
@@ -81,7 +82,9 @@ meshcore:
 ```
 
 In the MeshCore app choose a TCP/IP connection and enter the node's IP address and port 5000.
-One app at a time: a new connection replaces the current one. Messages received while no app is
+One app at a time: a new connection replaces the current one. The app's CLI commands for status
+work (`ver`, `board`, `get wifi.status`, `get wifi.ssid`, `get wifi.ip`, `get wifi.rssi`, `get radio`,
+`get bat`, `uptime`); `set wifi.*` and similar are refused, as these come from YAML. Messages received while no app is
 connected are kept (up to 32) and delivered when it connects.
 
 The radio, the identity and the node's type come from YAML. When the app changes the name,

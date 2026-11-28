@@ -4,6 +4,10 @@
 
 #include "esphome/core/log.h"
 #include "esphome/core/application.h"
+#include "esphome/components/network/util.h"
+#ifdef USE_WIFI
+#include "esphome/components/wifi/wifi_component.h"
+#endif
 
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
@@ -668,6 +672,83 @@ void EsphomeMesh::companion_loop() {
   }
 }
 
+// Text commands of the companion CLI that the apps use (CMD_RUN_CLI_COMMAND). Settings that
+// live in YAML are read-only here.
+void EsphomeMesh::handle_cli_(const char *cmd, char *reply, size_t size) {
+  MeshCoreComponent *p = this->parent_;
+  while (*cmd == ' ')
+    cmd++;
+  if (strcmp(cmd, "ver") == 0) {
+    snprintf(reply, size, "%s (Build: %s)", FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
+  } else if (strcmp(cmd, "board") == 0) {
+    snprintf(reply, size, "ESPHome");
+  } else if (strcmp(cmd, "get name") == 0) {
+    snprintf(reply, size, "> %s", p->node_name().c_str());
+  } else if (strcmp(cmd, "reboot") == 0) {
+    snprintf(reply, size, "OK - rebooting");
+    App.safe_reboot();
+  } else if (strcmp(cmd, "get wifi.status") == 0) {
+#ifdef USE_WIFI
+    bool on = wifi::global_wifi_component != nullptr && wifi::global_wifi_component->is_connected();
+    snprintf(reply, size, "> %s", on ? "connected" : "disconnected");
+#else
+    snprintf(reply, size, "> %s", network::is_connected() ? "connected (ethernet)" : "disconnected");
+#endif
+  } else if (strcmp(cmd, "get wifi.enabled") == 0) {
+#ifdef USE_WIFI
+    snprintf(reply, size, "> 1");
+#else
+    snprintf(reply, size, "> 0");
+#endif
+  } else if (strcmp(cmd, "get wifi.ssid") == 0) {
+#ifdef USE_WIFI
+    char ssid[wifi::SSID_BUFFER_SIZE];
+    const char *s = wifi::global_wifi_component != nullptr
+                        ? wifi::global_wifi_component->wifi_ssid_to(std::span<char, wifi::SSID_BUFFER_SIZE>(ssid))
+                        : "";
+    snprintf(reply, size, "> %s", s[0] ? s : "(not set)");
+#else
+    snprintf(reply, size, "> (not set)");
+#endif
+  } else if (strcmp(cmd, "get wifi.rssi") == 0) {
+#ifdef USE_WIFI
+    int rssi = wifi::global_wifi_component != nullptr ? wifi::global_wifi_component->wifi_rssi() : 0;
+    snprintf(reply, size, "> %d dBm", rssi);
+#else
+    snprintf(reply, size, "> (no wifi)");
+#endif
+  } else if (strcmp(cmd, "get wifi.ip") == 0 || strcmp(cmd, "get ip") == 0) {
+    char ip[network::IP_ADDRESS_BUFFER_SIZE] = "";
+    for (auto &a : network::get_ip_addresses()) {
+      if (a.is_set() && a.is_ip4()) {
+        a.str_to(ip);
+        break;
+      }
+    }
+    snprintf(reply, size, "> %s", ip[0] ? ip : "(not connected)");
+  } else if (strcmp(cmd, "get wifi.pwd") == 0) {
+    snprintf(reply, size, "> (hidden; set in YAML)");
+  } else if (strncmp(cmd, "set wifi.", 9) == 0 || strncmp(cmd, "set name ", 9) == 0 ||
+             strncmp(cmd, "set pin ", 8) == 0 || strncmp(cmd, "set tz.offset ", 14) == 0) {
+    snprintf(reply, size, "Error, configured in ESPHome YAML");
+  } else if (strcmp(cmd, "get tz.offset") == 0) {
+    snprintf(reply, size, "> 0");
+  } else if (strcmp(cmd, "get radio") == 0) {
+    const EsphomeRadio &r = p->radio();
+    snprintf(reply, size, "> %.3f,%.1f,%u,%u", p->freq_hz() / 1e6, r.bandwidth_hz() / 1000.0,
+             r.spreading_factor(), r.coding_rate());
+  } else if (strcmp(cmd, "get tx") == 0) {
+    snprintf(reply, size, "> %d", p->tx_power());
+  } else if (strcmp(cmd, "get bat") == 0 || strcmp(cmd, "get battery") == 0) {
+    snprintf(reply, size, "> %u mV", p->battery_millivolts());
+  } else if (strcmp(cmd, "uptime") == 0) {
+    snprintf(reply, size, "> %lu s", (unsigned long) (this->_ms->getMillis() / 1000));
+  } else {
+    snprintf(reply, size, "Unknown command");
+  }
+  ESP_LOGD(TAG, "CLI '%s' -> %s", cmd, reply);
+}
+
 void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
   MeshCoreComponent *p = this->parent_;
   uint8_t cmd = f[0];
@@ -994,7 +1075,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     ESP_LOGI(TAG, "Reboot requested by the app");
     App.safe_reboot();
   } else if (cmd == CMD_GET_BATT_AND_STORAGE) {
-    uint16_t mv = 0;
+    uint16_t mv = p->battery_millivolts();
     uint32_t used = (this->getNumContacts() * 160 + 1023) / 1024, total = (MAX_CONTACTS * 160 + 1023) / 1024;
     this->out_[0] = RESP_CODE_BATT_AND_STORAGE;
     memcpy(&this->out_[1], &mv, 2);
@@ -1119,12 +1200,17 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
       this->write_sent_(result, tag, est_timeout);
     }
   } else if (cmd == CMD_SEND_TELEMETRY_REQ && len == 4) {
-    // own telemetry: no sensors on this node, an empty Cayenne LPP payload
+    // own telemetry, Cayenne LPP: channel 1 (self) voltage in 0.01 V, as upstream
     int i = 0;
     this->out_[i++] = PUSH_CODE_TELEMETRY_RESPONSE;
     this->out_[i++] = 0;
     memcpy(&this->out_[i], this->self_id.pub_key, 6);
     i += 6;
+    uint16_t cv = p->battery_millivolts() / 10;
+    this->out_[i++] = 1;    // channel: self
+    this->out_[i++] = 116;  // LPP voltage
+    this->out_[i++] = cv >> 8;
+    this->out_[i++] = cv & 0xFF;
     this->write_(this->out_, i);
   } else if (cmd == CMD_SEND_BINARY_REQ && len >= 2 + PUB_KEY_SIZE) {
     ContactInfo *c = this->lookupContactByPubKey(&f[1], PUB_KEY_SIZE);
@@ -1258,7 +1344,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     this->out_[i++] = RESP_CODE_STATS;
     this->out_[i++] = f[1];
     if (f[1] == STATS_TYPE_CORE) {
-      uint16_t mv = 0;
+      uint16_t mv = p->battery_millivolts();
       uint32_t uptime = this->_ms->getMillis() / 1000;
       memcpy(&this->out_[i], &mv, 2);
       i += 2;
@@ -1328,11 +1414,14 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
       this->releasePacket(pkt);
       this->write_err_(ERR_CODE_ILLEGAL_ARG);
     }
-  } else if (cmd == CMD_RUN_CLI_COMMAND && len >= 3) {
-    const char reply[] = "Unknown command";
+  } else if (cmd == CMD_RUN_CLI_COMMAND && len >= 2) {
+    f[len] = 0;
+    char reply[MAX_FRAME_SIZE];
+    this->handle_cli_((const char *) &f[1], reply, sizeof(reply));
     this->out_[0] = RESP_CODE_CLI_REPLY;
-    memcpy(&this->out_[1], reply, sizeof(reply) - 1);
-    this->write_(this->out_, sizeof(reply));
+    size_t rlen = std::min<size_t>(strlen(reply), MAX_FRAME_SIZE - 1);
+    memcpy(&this->out_[1], reply, rlen);
+    this->write_(this->out_, 1 + rlen);
   } else {
     ESP_LOGD(TAG, "App command %u not supported", cmd);
     this->write_err_(ERR_CODE_UNSUPPORTED_CMD);

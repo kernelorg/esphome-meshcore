@@ -5,12 +5,16 @@
 #include "esphome/core/preferences.h"
 #include "esphome/core/helpers.h"
 #include "esphome/components/sx126x/sx126x.h"
+#ifdef USE_SENSOR
+#include "esphome/components/sensor/sensor.h"
+#endif
 
 #include <Mesh.h>
 #include <helpers/BaseSerialInterface.h>
 #include <helpers/BaseChatMesh.h>
 #include <helpers/StaticPoolPacketManager.h>
 
+#include <cmath>
 #include <deque>
 #include <string>
 #include <vector>
@@ -214,6 +218,7 @@ class EsphomeMesh : public BaseChatMesh {
     if (this->transport_ != nullptr)
       this->transport_->write_frame(data, len);
   }
+  void handle_cli_(const char *cmd, char *reply, size_t size);
   void write_ok_();
   void write_err_(uint8_t code);
   void write_contact_(uint8_t code, const ContactInfo &contact);
@@ -330,6 +335,17 @@ class MeshCoreComponent : public Component {
   int8_t tx_power() const { return this->tx_power_; }
   const EsphomeRadio &radio() const { return this->radio_; }
   void reset_contacts_storage();
+#ifdef USE_SENSOR
+  void set_battery_sensor(sensor::Sensor *s) { this->battery_sensor_ = s; }
+#endif
+  uint16_t battery_millivolts() const {
+#ifdef USE_SENSOR
+    if (this->battery_sensor_ != nullptr && this->battery_sensor_->has_state() &&
+        !std::isnan(this->battery_sensor_->get_state()))
+      return (uint16_t) std::lround(this->battery_sensor_->get_state() * 1000.0f);
+#endif
+    return 0;
+  }
 
   std::string public_key_hex() const;
 
@@ -358,6 +374,9 @@ class MeshCoreComponent : public Component {
   uint32_t freq_hz_{869618000};
   int8_t tx_power_{22};
   TcpTransport *tcp_{nullptr};
+#ifdef USE_SENSOR
+  sensor::Sensor *battery_sensor_{nullptr};
+#endif
   uint8_t frame_buf_[MAX_FRAME_SIZE + 4];
   struct ChannelConf {
     std::string name;
