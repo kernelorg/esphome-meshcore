@@ -16,7 +16,7 @@ namespace meshcore {
 
 static const char *const TAG = "meshcore";
 
-static constexpr uint32_t MIN_VALID_TIME = 1700000000;  // 2023-11: anything earlier means "clock not set"
+static constexpr uint32_t MIN_VALID_TIME = 1700000000;  // 2023-11: anything earlier means "system clock not set"
 static constexpr size_t RX_QUEUE_MAX = 8;
 static constexpr uint32_t CONTACTS_SAVE_DELAY_MS = 15000;
 static constexpr uint32_t BOOT_ADVERT_DELAY_MS = 15000;
@@ -92,18 +92,19 @@ unsigned long IdfMillis::getMillis() { return millis(); }
 
 void IdfRNG::random(uint8_t *dest, size_t sz) { esp_fill_random(dest, sz); }
 
+bool IdfRTC::system_time_valid() { return ::time(nullptr) >= (time_t) MIN_VALID_TIME; }
+
 uint32_t IdfRTC::getCurrentTime() {
-  time_t now = ::time(nullptr);
-  if (now >= (time_t) MIN_VALID_TIME)
-    return (uint32_t) now;
-  if (this->offset_ != 0)
-    return (uint32_t) (this->offset_ + millis() / 1000);
-  return millis() / 1000;
+  if (system_time_valid())
+    return (uint32_t) ::time(nullptr);
+  return (uint32_t) (this->offset_ + millis() / 1000);
 }
 
 void IdfRTC::setCurrentTime(uint32_t time) {
-  if (::time(nullptr) >= (time_t) MIN_VALID_TIME)
+  if (system_time_valid())
     return;  // the system clock (ESPHome time) is authoritative
+  if ((int64_t) time <= this->offset_ + millis() / 1000)
+    return;  // never backwards: peers reject older timestamps
   this->offset_ = (int64_t) time - millis() / 1000;
   ESP_LOGI(TAG, "Clock set from the mesh: %" PRIu32, time);
 }
@@ -399,16 +400,14 @@ void MeshCoreComponent::loop() {
     this->save_contacts_();
   }
 
-  // Adverts carry a timestamp that peers use against replays, so wait for a valid clock
-  bool clock_ok = ::time(nullptr) >= (time_t) MIN_VALID_TIME;
+  if (!this->clock_warned_ && now > BOOT_ADVERT_DELAY_MS && !IdfRTC::system_time_valid()) {
+    this->clock_warned_ = true;
+    ESP_LOGW(TAG, "System clock not set (no 'time:' sync); using build time + uptime. After a reboot peers may "
+                  "ignore this node's adverts until the clock passes the last one they saw");
+  }
   if (!this->boot_advert_sent_ && now > BOOT_ADVERT_DELAY_MS) {
-    if (clock_ok) {
-      this->boot_advert_sent_ = true;
-      this->send_advert(true);
-    } else if (now - this->last_advert_ > 60000) {
-      this->last_advert_ = now;
-      ESP_LOGW(TAG, "Clock not set (add a 'time:' component); adverts are held back");
-    }
+    this->boot_advert_sent_ = true;
+    this->send_advert(true);
   } else if (this->boot_advert_sent_ && this->advert_interval_ms_ != 0 &&
              now - this->last_advert_ > this->advert_interval_ms_) {
     this->send_advert(true);

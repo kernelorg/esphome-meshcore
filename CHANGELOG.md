@@ -8,8 +8,8 @@ First version.
 - MeshCore core and `BaseChatMesh` from upstream `companion-v1.18.0`, unmodified; Arduino/Crypto calls
   implemented on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS) in `libs/MeshCore/compat`.
 - Identity generated on first boot and kept in NVS, or set with `private_key`.
-- Adverts (chat client or repeater, optional position), after boot once the clock is set and every
-  `advert_interval`.
+- Adverts (chat client or repeater, optional position), after boot and every `advert_interval`.
+- Clock: system time when a `time:` component has set it, otherwise build time + uptime, moved forward by the mesh.
 - Contacts from adverts, saved in NVS; direct messages with ACK; group channels (`Public`, `#hashtag`, own key).
 - `repeater` role.
 - `on_message` trigger; `meshcore.send_message` and `meshcore.send_advert` actions.

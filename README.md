@@ -47,7 +47,7 @@ external_components:
     components: [meshcore]
 
 time:
-  - platform: sntp            # required: adverts and messages carry UNIX timestamps
+  - platform: sntp            # recommended: adverts and messages carry UNIX timestamps
 
 meshcore:
   id: mc
@@ -93,7 +93,7 @@ Variables: `sender` (contact name, or the sender name in a channel message), `ch
         then:
           - meshcore.send_message:
               to: !lambda return sender;
-              text: !lambda return "echo: " + text;
+              text: !lambda 'return "echo: " + text;'
 ```
 
 ### Actions
@@ -110,6 +110,14 @@ Variables: `sender` (contact name, or the sender name in a channel message), `ch
 - meshcore.send_advert:
     flood: true              # false = zero hop (neighbours only)
 ```
+
+## Clock
+
+Adverts and messages carry UNIX timestamps, and nodes ignore an advert that is not newer than the
+last one they saw from the same sender. With a `time:` component (SNTP, Home Assistant, GPS) the
+node uses the system clock. Without one it counts from the firmware build time, moved forward when
+the mesh supplies a later time, as MeshCore does on boards without an RTC; after a reboot its adverts
+may then be ignored until that clock passes the last one peers saw.
 
 ## Example
 

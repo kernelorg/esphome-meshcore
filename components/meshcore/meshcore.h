@@ -75,14 +75,17 @@ class IdfRNG : public mesh::RNG {
   void random(uint8_t *dest, size_t sz) override;
 };
 
-// UNIX time: the system clock once ESPHome time has synced it, otherwise what the mesh taught us
+// UNIX time: the system clock once ESPHome time has synced it; otherwise, as MeshCore's clock on
+// boards without an RTC, counted from a base (the firmware build time) that the mesh can move forward
 class IdfRTC : public mesh::RTCClock {
  public:
   uint32_t getCurrentTime() override;
   void setCurrentTime(uint32_t time) override;
+  void set_base(uint32_t base) { this->offset_ = base; }
+  static bool system_time_valid();
 
  protected:
-  int64_t offset_{0};  // UNIX time minus uptime seconds, 0 = unknown
+  int64_t offset_{0};  // UNIX time minus uptime seconds
 };
 
 // Recently seen packet hashes (duplicate suppression), as MeshCore's SimpleMeshTables
@@ -174,6 +177,7 @@ class MeshCoreComponent : public Component {
   void set_private_key(const std::vector<uint8_t> &key) { this->config_key_ = key; }
   void set_advert_interval(uint32_t ms) { this->advert_interval_ms_ = ms; }
   void set_airtime_factor(float f) { this->airtime_factor_ = f; }
+  void set_build_time(uint32_t t) { this->rtc_.set_base(t); }
   void add_channel(const std::string &name, const std::vector<uint8_t> &secret);
 
   // actions
@@ -228,6 +232,7 @@ class MeshCoreComponent : public Component {
   uint32_t contacts_dirty_since_{0};
   uint32_t last_advert_{0};
   bool boot_advert_sent_{false};
+  bool clock_warned_{false};
 
   CallbackManager<void(std::string, std::string, std::string)> message_callback_;
 };

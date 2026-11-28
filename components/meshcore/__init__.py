@@ -8,6 +8,7 @@ next to Ethernet, MQTT and the rest of ESPHome.
 import base64
 import hashlib
 import logging
+import time
 from pathlib import Path
 
 from esphome import automation
@@ -174,6 +175,7 @@ async def to_code(config):
     interval = config[CONF_ADVERT_INTERVAL]
     cg.add(var.set_advert_interval(0 if interval == "never" else interval.total_milliseconds))
     cg.add(var.set_airtime_factor(config[CONF_AIRTIME_FACTOR]))
+    cg.add(var.set_build_time(int(time.time())))  # clock base when no time source has set the clock
     for ch in config[CONF_CHANNELS]:
         cg.add(var.add_channel(ch[CONF_NAME], ch[CONF_KEY]))
 
