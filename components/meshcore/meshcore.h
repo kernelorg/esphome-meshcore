@@ -124,7 +124,7 @@ class FrameTransport {
 class TcpTransport : public FrameTransport {
  public:
   explicit TcpTransport(uint16_t port) : port_(port) {}
-  void setup();
+  void setup();  // opens the listening socket; loop() calls it once the network is up
   // reads a complete frame into dest (MAX_FRAME_SIZE + 1 bytes), returns its length or 0
   size_t loop(uint8_t *dest);
   bool connected() const override { return this->client_fd_ >= 0; }
@@ -138,6 +138,7 @@ class TcpTransport : public FrameTransport {
   int listen_fd_{-1};
   int client_fd_{-1};
   uint32_t last_rx_{0};
+  uint32_t last_listen_try_{0};
   std::vector<uint8_t> rx_;
   std::vector<uint8_t> tx_;
 };

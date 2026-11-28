@@ -3,6 +3,7 @@
 
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
+#include "esphome/components/network/util.h"
 
 #include <lwip/sockets.h>
 #include <lwip/inet.h>
@@ -79,8 +80,15 @@ void TcpTransport::flush_() {
 }
 
 size_t TcpTransport::loop(uint8_t *dest) {
-  if (this->listen_fd_ < 0)
-    return 0;
+  if (this->listen_fd_ < 0) {
+    // lwIP is up only once the network component has started; open the port when connected
+    if (!network::is_connected() || millis() - this->last_listen_try_ < 5000)
+      return 0;
+    this->last_listen_try_ = millis();
+    this->setup();
+    if (this->listen_fd_ < 0)
+      return 0;
+  }
 
   // a new connection replaces the current one, as upstream
   struct sockaddr_in peer {};

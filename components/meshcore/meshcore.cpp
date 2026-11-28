@@ -217,10 +217,8 @@ void MeshCoreComponent::setup() {
 
   this->load_contacts_();
 
-  if (this->tcp_ != nullptr) {
-    this->tcp_->setup();
-    this->mesh_->set_transport(this->tcp_);
-  }
+  if (this->tcp_ != nullptr)
+    this->mesh_->set_transport(this->tcp_);  // the port opens in loop(), once the network is up
 }
 
 void MeshCoreComponent::reset_contacts_storage() {

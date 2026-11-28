@@ -20,6 +20,7 @@ from esphome.core import CORE
 
 CODEOWNERS = ["@kernelorg"]
 DEPENDENCIES = ["sx126x"]
+AUTO_LOAD = ["network"]
 
 CONF_RADIO = "radio"
 CONF_ROLE = "role"
