@@ -280,6 +280,13 @@ class EsphomeMesh : public BaseChatMesh {
                         bool is_flood);
   int handle_request_(AclClient *client, uint32_t ts, const uint8_t *payload, size_t len);
   void handle_admin_cli_(const char *cmd, char *reply, size_t size);
+  void put_neighbour_(const mesh::Identity &id, uint32_t advert_timestamp, float snr);
+  void repeater_control_(mesh::Packet *packet);
+  void send_discover_req_();
+  uint32_t discover_tag_{0};
+  unsigned long discover_until_{0};
+  uint32_t discover_window_{0};
+  uint8_t discover_answers_{0};
   void server_reply_(AclClient *client, const uint8_t *secret, mesh::Packet *req, const uint8_t *data, size_t len,
                      uint8_t payload_type, uint32_t delay);
   AclClient acl_[ACL_SIZE];

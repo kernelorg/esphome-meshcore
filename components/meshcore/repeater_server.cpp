@@ -25,6 +25,15 @@ static constexpr uint32_t RESPONSE_DELAY_MS = 300;
 static constexpr uint32_t ACK_DELAY_MS = 200;
 static constexpr uint32_t CLI_REPLY_DELAY_MS = 600;
 static constexpr const char *FIRMWARE_VERSION = "v1.18.0-esphome";
+#ifdef MESHCORE_BUILD_DATE
+static constexpr const char *FIRMWARE_BUILD_DATE = MESHCORE_BUILD_DATE;
+#else
+static constexpr const char *FIRMWARE_BUILD_DATE = __DATE__;
+#endif
+static constexpr uint8_t CTL_TYPE_NODE_DISCOVER_REQ = 0x80;
+static constexpr uint8_t CTL_TYPE_NODE_DISCOVER_RESP = 0x90;
+static constexpr uint32_t DISCOVER_WINDOW_SECS = 120;  // answer at most 4 discover requests per 2 minutes
+static constexpr uint8_t DISCOVER_MAX_ANSWERS = 4;
 
 enum : uint8_t {
   REQ_GET_STATUS = 0x01,
@@ -152,6 +161,10 @@ void EsphomeMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, u
   AdvertDataParser parser(app_data, app_data_len);
   if (!parser.isValid() || parser.getType() != ADV_TYPE_REPEATER)
     return;
+  this->put_neighbour_(id, timestamp, packet->getSNR());
+}
+
+void EsphomeMesh::put_neighbour_(const mesh::Identity &id, uint32_t advert_timestamp, float snr) {
   Neighbour *n = &this->neighbours_[0];
   for (auto &e : this->neighbours_) {
     if (id.matches(e.id)) {
@@ -162,9 +175,73 @@ void EsphomeMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, u
       n = &e;
   }
   n->id = id;
-  n->advert_timestamp = timestamp;
+  n->advert_timestamp = advert_timestamp;
   n->heard_timestamp = this->getRTCClock()->getCurrentTime();
-  n->snr = (int8_t) (packet->getSNR() * 4);
+  n->snr = (int8_t) (snr * 4);
+}
+
+// node discovery (control packets, zero hop), as simple_repeater: answer requests for repeaters, and
+// put the repeaters answering our own request ("discover.neighbors") in the neighbour table
+void EsphomeMesh::repeater_control_(mesh::Packet *packet) {
+  if (this->parent_->role() != ROLE_REPEATER || packet->payload_len < 6)
+    return;
+  uint8_t type = packet->payload[0] & 0xF0;
+  uint32_t now = this->getRTCClock()->getCurrentTime();
+  if (type == CTL_TYPE_NODE_DISCOVER_REQ) {
+    uint8_t filter = packet->payload[1];
+    uint32_t since = 0;
+    if (packet->payload_len >= 10)
+      memcpy(&since, &packet->payload[6], 4);
+    if ((filter & (1 << ADV_TYPE_REPEATER)) == 0 || since > now)
+      return;
+    if (now - this->discover_window_ >= DISCOVER_WINDOW_SECS) {
+      this->discover_window_ = now;
+      this->discover_answers_ = 0;
+    }
+    if (this->discover_answers_ >= DISCOVER_MAX_ANSWERS)
+      return;
+    this->discover_answers_++;
+    bool prefix_only = packet->payload[0] & 1;
+    uint8_t data[6 + PUB_KEY_SIZE];
+    data[0] = CTL_TYPE_NODE_DISCOVER_RESP | ADV_TYPE_REPEATER;
+    data[1] = (uint8_t) packet->_snr;  // the inbound SNR (x4), for the requester
+    memcpy(&data[2], &packet->payload[2], 4);  // its tag
+    memcpy(&data[6], this->self_id.pub_key, PUB_KEY_SIZE);
+    mesh::Packet *resp = this->createControlData(data, prefix_only ? 6 + 8 : 6 + PUB_KEY_SIZE);
+    if (resp != nullptr) {
+      this->sendZeroHop(resp, this->getRetransmitDelay(resp) * 4);  // several nodes may answer
+      ESP_LOGI(TAG, "Discover request answered (SNR %.1f)", packet->getSNR());
+    }
+  } else if (type == CTL_TYPE_NODE_DISCOVER_RESP) {
+    if ((packet->payload[0] & 0x0F) != ADV_TYPE_REPEATER || packet->payload_len < 6 + PUB_KEY_SIZE)
+      return;
+    if (this->discover_tag_ == 0 || this->millisHasNowPassed(this->discover_until_)) {
+      this->discover_tag_ = 0;
+      return;
+    }
+    uint32_t tag;
+    memcpy(&tag, &packet->payload[2], 4);
+    if (tag != this->discover_tag_)
+      return;
+    mesh::Identity id(&packet->payload[6]);
+    if (id.matches(this->self_id))
+      return;
+    this->put_neighbour_(id, now, packet->getSNR());
+    ESP_LOGI(TAG, "Discovered neighbour [%s], SNR %.1f", key_prefix(id.pub_key).c_str(), packet->getSNR());
+  }
+}
+
+void EsphomeMesh::send_discover_req_() {
+  uint8_t data[10];
+  data[0] = CTL_TYPE_NODE_DISCOVER_REQ;  // full keys in the answers
+  data[1] = 1 << ADV_TYPE_REPEATER;
+  this->getRNG()->random(&data[2], 4);
+  memcpy(&this->discover_tag_, &data[2], 4);
+  this->discover_until_ = this->futureMillis(60000);
+  memset(&data[6], 0, 4);  // since: any
+  mesh::Packet *pkt = this->createControlData(data, sizeof(data));
+  if (pkt != nullptr)
+    this->sendZeroHop(pkt);
 }
 
 // ---------------------------------------------------------------- login
@@ -381,7 +458,7 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
   }
   const EsphomeRadio &r = p->radio();
   if (strcmp(cmd, "ver") == 0) {
-    snprintf(reply, size, "%s (ESPHome)", FIRMWARE_VERSION);
+    snprintf(reply, size, "%s (Build: %s)", FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
   } else if (strcmp(cmd, "clock") == 0) {
     time_t t = this->getRTCClock()->getCurrentTime();
     struct tm tm;
@@ -403,6 +480,16 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
   } else if (strcmp(cmd, "reboot") == 0) {
     snprintf(reply, size, "OK - rebooting");
     App.safe_reboot();
+  } else if (strncmp(cmd, "discover.neighbors", 18) == 0) {
+    const char *sub = cmd + 18;
+    while (*sub == ' ')
+      sub++;
+    if (*sub != 0) {
+      snprintf(reply, size, "Err - discover.neighbors has no options");
+    } else {
+      this->send_discover_req_();
+      snprintf(reply, size, "OK - Discover sent");
+    }
   } else if (strcmp(cmd, "neighbors") == 0 || strcmp(cmd, "neighbours") == 0) {
     size_t ofs = 0;
     uint32_t now = this->getRTCClock()->getCurrentTime();

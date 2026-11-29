@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Repeater: node discovery as `simple_repeater`. It answers discover requests, and the admin CLI
+  `discover.neighbors` (the apps' "discover neighbours") fills the neighbour list from the answers;
+  before, the apps reported old firmware.
+- Build date reported to the apps in upstream's format ("29 Nov 2026"); `ver` answers as upstream.
+
 ## v4 — 2026-11-29
 
 - Client repeat: a client forwards other nodes' packets when the app turns repeat on with the radio

@@ -225,8 +225,11 @@ of the passwords, as with MeshCore's `simple_repeater`:
 - guests and admins: status (uptime, battery, queue, packet counts, airtime, last SNR/RSSI),
   telemetry (battery voltage), neighbours (repeaters heard directly, zero hop), owner info;
 - admins: the access list and a remote CLI: `ver`, `clock`, `time <epoch>`, `advert`, `reboot`,
-  `neighbors`, `get name|radio|freq|tx|af|repeat|lat|lon|advert.interval|role`. Settings (`set ...`)
-  stay in YAML.
+  `neighbors`, `discover.neighbors`, `get name|radio|freq|tx|af|repeat|lat|lon|advert.interval|role`.
+  Settings (`set ...`) stay in YAML.
+- node discovery: the repeater answers discover requests for repeaters (at most 4 per 2 minutes), and
+  `discover.neighbors` (the apps' "discover neighbours") asks nearby repeaters to answer; those that do
+  join the neighbour list.
 
 Up to 16 logged-in clients are kept in RAM; after a reboot clients log in again, and the neighbour
 list starts empty. Without either password the node forwards traffic but ignores logins.

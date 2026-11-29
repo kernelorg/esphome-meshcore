@@ -627,6 +627,7 @@ void EsphomeMesh::onRawDataRecv(mesh::Packet *packet) {
 }
 
 void EsphomeMesh::onControlDataRecv(mesh::Packet *packet) {
+  this->repeater_control_(packet);
   if (packet->payload_len + 4 > sizeof(this->out_) || !this->app_connected_())
     return;
   int i = 0;
