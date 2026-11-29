@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Telemetry requests from contacts are answered (battery, optionally position), as the companion does;
+  `telemetry_base` / `telemetry_location` set who gets them. Before, requests timed out (e.g. a
+  "tracked client" in the Home Assistant integration).
+
 ## v1 — 2026-11-29
 
 First release. MeshCore stack from upstream `companion-v1.18.0`, unmodified.

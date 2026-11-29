@@ -227,6 +227,7 @@ void MeshCoreComponent::setup() {
   this->mesh_ = new (mem) EsphomeMesh(this, this->radio_, this->clock_, this->rng_, this->rtc_, *this->pool_,
                                       this->tables_);
   this->mesh_->begin_mesh();
+  this->mesh_->set_telemetry_modes(this->telemetry_modes_);
   this->load_identity_();
 
   for (size_t i = 0; i < this->channel_conf_.size() && i < MAX_GROUP_CHANNELS; i++) {

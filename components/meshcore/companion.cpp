@@ -12,6 +12,8 @@
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
 
+#include <cmath>
+
 namespace esphome {
 namespace meshcore {
 
@@ -651,6 +653,48 @@ uint32_t EsphomeMesh::calcDirectTimeoutMillisFor(uint32_t pkt_airtime_millis, ui
 }
 
 void EsphomeMesh::onSendTimeout() { ESP_LOGD(TAG, "Send timeout"); }
+
+// Telemetry request from a contact (e.g. a "tracked client" in Home Assistant), as the companion:
+// battery always when allowed, position when the location permission allows it. Cayenne LPP, channel 1.
+uint8_t EsphomeMesh::onContactRequest(const ContactInfo &contact, uint32_t sender_timestamp, const uint8_t *data,
+                                      uint8_t len, uint8_t *reply) {
+  if (len < 2 || data[0] != REQ_TYPE_GET_TELEMETRY_DATA)
+    return 0;
+  auto allowed = [&](uint8_t mode, uint8_t perm) -> uint8_t {
+    if (mode == 2)
+      return perm;  // all
+    if (mode == 1)
+      return (contact.flags >> 1) & perm;  // per-contact flags (favourites)
+    return 0;
+  };
+  uint8_t perms = allowed(this->telemetry_modes_ & 3, TELEM_PERM_BASE) |
+                  allowed((this->telemetry_modes_ >> 2) & 3, 0x02 /* location */);
+  perms &= ~data[1];  // the requester's inverse mask
+  if ((perms & TELEM_PERM_BASE) == 0) {
+    ESP_LOGD(TAG, "Telemetry request from '%s' not allowed", contact.name);
+    return 0;
+  }
+  MeshCoreComponent *p = this->parent_;
+  memcpy(reply, &sender_timestamp, 4);  // reflected as a tag
+  int i = 4;
+  uint16_t cv = p->battery_millivolts() / 10;
+  reply[i++] = 1;    // channel: self
+  reply[i++] = 116;  // LPP voltage, 0.01 V
+  reply[i++] = cv >> 8;
+  reply[i++] = cv & 0xFF;
+  if ((perms & 0x02) && p->has_position()) {
+    int32_t lat = std::lround(p->latitude() * 10000), lon = std::lround(p->longitude() * 10000), alt = 0;
+    reply[i++] = 1;
+    reply[i++] = 136;  // LPP GPS: 3-byte lat/lon (0.0001 deg), 3-byte altitude (0.01 m)
+    for (int32_t v : {lat, lon, alt}) {
+      reply[i++] = (v >> 16) & 0xFF;
+      reply[i++] = (v >> 8) & 0xFF;
+      reply[i++] = v & 0xFF;
+    }
+  }
+  ESP_LOGI(TAG, "Telemetry for '%s'%s", contact.name, (perms & 0x02) && p->has_position() ? " with position" : "");
+  return i;
+}
 
 // ---------------------------------------------------------------- app commands
 

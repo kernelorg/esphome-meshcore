@@ -39,6 +39,9 @@ CONF_TCP_PORT = "tcp_port"
 CONF_BATTERY_VOLTAGE = "battery_voltage"
 CONF_BLE = "ble"
 CONF_EXTERNAL_POWER = "external_power"
+CONF_TELEMETRY_BASE = "telemetry_base"
+CONF_TELEMETRY_LOCATION = "telemetry_location"
+TELEMETRY_MODES = {"deny": 0, "favourites": 1, "all": 2}
 CONF_ADMIN_PASSWORD = "admin_password"
 CONF_GUEST_PASSWORD = "guest_password"
 CONF_PIN = "pin"
@@ -144,6 +147,9 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_BATTERY_VOLTAGE): cv.use_id(sensor.Sensor),
         # no battery: report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty
         cv.Optional(CONF_EXTERNAL_POWER, default=False): cv.boolean,
+        # who gets this node's telemetry on request (battery; position), as the companion's settings
+        cv.Optional(CONF_TELEMETRY_BASE, default="all"): cv.one_of(*TELEMETRY_MODES, lower=True),
+        cv.Optional(CONF_TELEMETRY_LOCATION, default="deny"): cv.one_of(*TELEMETRY_MODES, lower=True),
         cv.Optional(CONF_BLE): cv.Schema(
             {
                 cv.Optional(CONF_NAME): cv.All(cv.string_strict, cv.Length(min=1, max=29)),
@@ -272,6 +278,11 @@ async def to_code(config):
             ("CONFIG_BTDM_CTRL_MODEM_SLEEP", False),  # controller buffers must not be in PSRAM
         ):
             add_idf_sdkconfig_option(opt, val)
+    cg.add(
+        var.set_telemetry_modes(
+            TELEMETRY_MODES[config[CONF_TELEMETRY_BASE]] | (TELEMETRY_MODES[config[CONF_TELEMETRY_LOCATION]] << 2)
+        )
+    )
     if config[CONF_EXTERNAL_POWER]:
         cg.add(var.set_external_power(True))
     if CONF_BATTERY_VOLTAGE in config:
