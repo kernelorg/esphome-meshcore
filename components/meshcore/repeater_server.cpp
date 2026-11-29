@@ -94,33 +94,51 @@ EsphomeMesh::AclClient *EsphomeMesh::acl_put_(const mesh::Identity &id) {
   return c;
 }
 
-// ---------------------------------------------------------------- peer lookup: contacts, then ACL clients
+// ---------------------------------------------------------------- peer lookup: ACL clients, then contacts
+// A node can be both a chat contact and a logged-in client (same key). Requests and CLI commands from a
+// logged-in client go to the repeater server; plain messages and paths still reach the chat side.
 
 int EsphomeMesh::searchPeersByHash(const uint8_t *hash) {
-  int n = BaseChatMesh::searchPeersByHash(hash);
-  this->base_matches_ = n;
-  for (int i = 0; i < ACL_SIZE && n < MAX_SEARCH_RESULTS; i++) {
+  int n = 0;
+  for (int i = 0; i < ACL_SIZE && n < MAX_SEARCH_RESULTS / 2; i++) {
     if (this->acl_[i].permissions != PERM_FREE && this->acl_[i].id.isHashMatch(hash))
-      this->acl_matches_[n++ - this->base_matches_] = i;
+      this->acl_matches_[n++] = i;
   }
-  return n;
+  this->acl_count_ = n;
+  this->peer_total_ = n + BaseChatMesh::searchPeersByHash(hash);
+  return this->peer_total_;
 }
 
 void EsphomeMesh::getPeerSharedSecret(uint8_t *dest_secret, int peer_idx) {
-  if (peer_idx < this->base_matches_) {
-    BaseChatMesh::getPeerSharedSecret(dest_secret, peer_idx);
+  if (peer_idx < this->acl_count_) {
+    memcpy(dest_secret, this->acl_[this->acl_matches_[peer_idx]].shared_secret, PUB_KEY_SIZE);
   } else {
-    memcpy(dest_secret, this->acl_[this->acl_matches_[peer_idx - this->base_matches_]].shared_secret, PUB_KEY_SIZE);
+    BaseChatMesh::getPeerSharedSecret(dest_secret, peer_idx - this->acl_count_);
   }
+}
+
+// the chat-side match (BaseChatMesh index) for the peer with this shared secret, or -1
+int EsphomeMesh::chat_peer_for_secret_(const uint8_t *secret, int total) {
+  uint8_t other[PUB_KEY_SIZE];
+  for (int j = 0; j < total - this->acl_count_; j++) {
+    BaseChatMesh::getPeerSharedSecret(other, j);
+    if (memcmp(other, secret, PUB_KEY_SIZE) == 0)
+      return j;
+  }
+  return -1;
 }
 
 bool EsphomeMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t *secret, uint8_t *path,
                                  uint8_t path_len, uint8_t extra_type, uint8_t *extra, uint8_t extra_len) {
-  if (sender_idx < this->base_matches_)
-    return BaseChatMesh::onPeerPathRecv(packet, sender_idx, secret, path, path_len, extra_type, extra, extra_len);
-  AclClient &c = this->acl_[this->acl_matches_[sender_idx - this->base_matches_]];
+  if (sender_idx >= this->acl_count_)
+    return BaseChatMesh::onPeerPathRecv(packet, sender_idx - this->acl_count_, secret, path, path_len, extra_type,
+                                        extra, extra_len);
+  AclClient &c = this->acl_[this->acl_matches_[sender_idx]];
   c.out_path_len = mesh::Packet::copyPath(c.out_path, path, path_len);  // for direct replies
   c.last_activity = this->getRTCClock()->getCurrentTime();
+  int j = this->chat_peer_for_secret_(secret, this->peer_total_);
+  if (j >= 0)  // also a contact: its path and any ACK or response inside
+    return BaseChatMesh::onPeerPathRecv(packet, j, secret, path, path_len, extra_type, extra, extra_len);
   return false;  // no reciprocal path
 }
 
@@ -422,15 +440,24 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
 
 void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
                                  uint8_t *data, size_t len) {
-  if (sender_idx < this->base_matches_) {
-    BaseChatMesh::onPeerDataRecv(packet, type, sender_idx, secret, data, len);
+  if (sender_idx >= this->acl_count_) {
+    BaseChatMesh::onPeerDataRecv(packet, type, sender_idx - this->acl_count_, secret, data, len);
     return;
   }
-  AclClient *c = &this->acl_[this->acl_matches_[sender_idx - this->base_matches_]];
+  AclClient *c = &this->acl_[this->acl_matches_[sender_idx]];
   if (len < 5)
     return;
   uint32_t ts;
   memcpy(&ts, data, 4);
+  // plain text from a logged-in client that is also a contact is a chat message, not a command
+  if (type != PAYLOAD_TYPE_REQ && !(type == PAYLOAD_TYPE_TXT_MSG && c->is_admin() &&
+                                    ((data[4] >> 2) == TXT_TYPE_CLI_DATA || (data[4] >> 2) == TXT_TYPE_CLI_COMMAND))) {
+    int j = this->chat_peer_for_secret_(secret, this->peer_total_);
+    if (j >= 0) {
+      BaseChatMesh::onPeerDataRecv(packet, type, j, secret, data, len);
+      return;
+    }
+  }
 
   if (type == PAYLOAD_TYPE_REQ) {
     if (ts <= c->last_timestamp)

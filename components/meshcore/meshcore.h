@@ -282,8 +282,10 @@ class EsphomeMesh : public BaseChatMesh {
   void server_reply_(AclClient *client, const uint8_t *secret, mesh::Packet *req, const uint8_t *data, size_t len,
                      uint8_t payload_type, uint32_t delay);
   AclClient acl_[ACL_SIZE];
+  int chat_peer_for_secret_(const uint8_t *secret, int total);
   int acl_matches_[MAX_SEARCH_RESULTS];
-  int base_matches_{0};
+  int acl_count_{0};
+  int peer_total_{0};
   Neighbour neighbours_[NEIGHBOURS_SIZE]{};
   uint8_t reply_[MAX_PACKET_PAYLOAD];
 
