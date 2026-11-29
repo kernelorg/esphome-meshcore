@@ -305,8 +305,8 @@ who can reach it can then read the key and act as this node; keep the port on a 
 
 ## Limitations
 
-- No channel activity detection before transmitting (the ESPHome `sx126x` component has no CAD); a
-  transmission blocks the ESPHome loop for its airtime (about 1 s at SF8 / 62.5 kHz).
+- No channel activity detection (CAD) before transmitting. As upstream's SX126x driver, a send is held
+  while a packet is coming in (preamble or header seen).
 - Floods are sent without a region scope; region settings from the app are accepted but not applied.
 - No room server role, no anonymous region/owner/clock queries, no private key import from the app
   (export only with `private_key_export`).

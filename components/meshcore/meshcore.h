@@ -24,11 +24,17 @@ namespace meshcore {
 
 // ---------------------------------------------------------------- platform glue for the MeshCore stack
 
-// mesh::Radio on the ESPHome sx126x component. ESPHome transmits synchronously, so a send is
-// complete when startSendRaw() returns; received packets are queued by the sx126x listener.
+// mesh::Radio on the ESPHome sx126x component; received packets are queued by the sx126x listener.
+// With the chip's BUSY pin a send is started without waiting for it (the Dispatcher polls
+// isSendComplete()), and isReceiving() tells the Dispatcher to hold a send while a packet comes in,
+// as MeshCore's RadioLib SX126x wrapper. Without it, ESPHome's blocking transmit_packet() is used.
 class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
  public:
   void set_sx126x(sx126x::SX126x *sx);
+  void set_busy_pin(GPIOPin *pin) { this->busy_ = pin; }
+  void set_crc(bool crc) { this->crc_ = crc; }
+  void setup();
+  void after_configure();  // the chip was set up again (sx126x configure())
   void set_lora_params(uint8_t sf, uint32_t bw_hz, uint8_t cr, uint16_t preamble) {
     this->sf_ = sf;
     this->bw_hz_ = bw_hz;
@@ -41,8 +47,10 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   float packetScore(float snr, int packet_len) override;
   bool startSendRaw(const uint8_t *bytes, int len) override;
   bool isSendComplete() override { return this->send_done_; }
-  void onSendFinished() override { this->send_done_ = false; }
-  bool isInRecvMode() const override { return true; }
+  void onSendFinished() override;
+  bool isInRecvMode() const override { return !this->tx_active_; }
+  bool isReceiving() override;
+  void loop() override;
   float getLastRSSI() const override { return this->last_rssi_; }
   float getLastSNR() const override { return this->last_snr_; }
 
@@ -61,9 +69,25 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
     float rssi;
     float snr;
   };
+  bool wait_busy_();
+  bool command_(uint8_t opcode, const uint8_t *data, size_t len);
+  bool read_(uint8_t opcode, uint8_t *data, size_t len, uint8_t *status = nullptr);
+  uint16_t irq_flags_();
+  void clear_irq_(uint16_t flags);
+  void set_rx_irq_mask_();
+  void end_tx_(bool ok);
+
   sx126x::SX126x *sx126x_{nullptr};
+  GPIOPin *busy_{nullptr};
+  bool crc_{true};
   std::deque<RxPacket> rx_q_;
   bool send_done_{false};
+  bool tx_active_{false};
+  uint32_t tx_start_{0};
+  uint32_t tx_airtime_{0};
+  uint32_t activity_at_{0};  // isReceiving(): when the preamble or header was first seen
+  bool header_seen_{false};
+  bool mask_pending_{false};
   float last_rssi_{0};
   float last_snr_{0};
   uint8_t sf_{8};
@@ -370,6 +394,8 @@ class MeshCoreComponent : public Component {
   void loop() override;
   void dump_config() override;
 
+  void set_radio_busy_pin(GPIOPin *pin) { this->radio_.set_busy_pin(pin); }
+  void set_radio_crc(bool crc) { this->radio_.set_crc(crc); }
   void set_radio(sx126x::SX126x *sx) {
     this->sx126x_ = sx;
     this->radio_.set_sx126x(sx);

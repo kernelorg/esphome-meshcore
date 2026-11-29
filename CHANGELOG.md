@@ -5,6 +5,12 @@
 - Repeater: node discovery as `simple_repeater`. It answers discover requests, and the admin CLI
   `discover.neighbors` (the apps' "discover neighbours") fills the neighbour list from the answers;
   before, the apps reported old firmware.
+- Sends no longer block the ESPHome loop for the packet's airtime (about 1 s, "took a long time"
+  warnings): the node starts the transmission and polls the chip for its end. It uses the `sx126x`
+  BUSY pin, read from the `sx126x` config.
+- A send waits while a packet is coming in (preamble or header seen), as upstream's SX126x driver;
+  before, the node could transmit over an incoming packet and lose it. A packet received just before a
+  send is read first.
 - Build date reported to the apps in upstream's format ("29 Nov 2026"); `ver` answers as upstream.
 
 ## v4 — 2026-11-29

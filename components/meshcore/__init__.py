@@ -16,7 +16,7 @@ import esphome.codegen as cg
 from esphome.components import sensor, sx126x
 import esphome.config_validation as cv
 from esphome.const import CONF_CHANNEL, CONF_ID, CONF_KEY, CONF_NAME, CONF_TRIGGER_ID
-from esphome.core import CORE
+from esphome.core import CORE, ID
 
 CODEOWNERS = ["@kernelorg"]
 DEPENDENCIES = ["sx126x"]
@@ -216,6 +216,14 @@ def _channels_fit(config):
     return config
 
 
+def _radio_conf(radio_id):
+    confs = CORE.config.get("sx126x", [])
+    for conf in confs if isinstance(confs, list) else [confs]:
+        if conf.get(CONF_ID) == radio_id:
+            return conf
+    return None
+
+
 def _lora_params(radio_id):
     """SF, bandwidth (Hz), coding rate (5..8) and preamble of the radio, for airtime estimates."""
     confs = CORE.config.get("sx126x", [])
@@ -257,6 +265,16 @@ async def to_code(config):
         cg.add(var.set_lora_params(*params))
     if info := _radio_info(config[CONF_RADIO]):
         cg.add(var.set_radio_info(*info))
+    if conf := _radio_conf(config[CONF_RADIO]):
+        # the chip's BUSY pin (shared with sx126x, read only): sends without blocking the loop
+        if "busy_pin" in conf:
+            busy = dict(conf["busy_pin"])
+            old_id = busy[CONF_ID]
+            busy[CONF_ID] = ID(f"{config[CONF_ID].id}_radio_busy", is_declaration=True, type=old_id.type)
+            cg.add(var.set_radio_busy_pin(await cg.gpio_pin_expression(busy)))
+        cg.add(var.set_radio_crc(bool(conf.get("crc_enable", False))))
+        if int(conf.get("payload_length", 0) or 0) != 0:
+            raise cv.Invalid("meshcore needs the sx126x variable packet length (no payload_length)")
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
     if CONF_ADMIN_PASSWORD in config or CONF_GUEST_PASSWORD in config:

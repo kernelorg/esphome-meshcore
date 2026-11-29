@@ -80,15 +80,226 @@ float EsphomeRadio::packetScore(float snr, int packet_len) {
   return std::max(0.0f, std::min(1.0f, rate * collision));
 }
 
-bool EsphomeRadio::startSendRaw(const uint8_t *bytes, int len) {
-  if (this->sx126x_ == nullptr)
+// SX126x commands and IRQ bits (datasheet; as ESPHome's sx126x_reg.h)
+static constexpr uint8_t OP_GET_STATUS = 0xC0;
+static constexpr uint8_t OP_WRITE_BUFFER = 0x0E;
+static constexpr uint8_t OP_SET_PACKET_PARAMS = 0x8C;
+static constexpr uint8_t OP_SET_DIO_IRQ_PARAMS = 0x08;
+static constexpr uint8_t OP_GET_IRQ_STATUS = 0x12;
+static constexpr uint8_t OP_CLR_IRQ_STATUS = 0x02;
+static constexpr uint16_t IRQ_RX_DONE = 0x0002, IRQ_PREAMBLE = 0x0004, IRQ_SYNC_WORD = 0x0008,
+                          IRQ_HEADER_VALID = 0x0010, IRQ_HEADER_ERR = 0x0020, IRQ_CRC_ERR = 0x0040,
+                          IRQ_TIMEOUT = 0x0200;
+static constexpr uint8_t CHIP_MODE_TX = 6;
+static constexpr uint32_t BUSY_TIMEOUT_MS = 20;
+static constexpr uint32_t TX_TIMEOUT_MIN_MS = 500;
+
+void EsphomeRadio::setup() {
+  if (this->busy_ == nullptr)
+    return;
+  this->busy_->setup();
+  this->after_configure();
+}
+
+void EsphomeRadio::after_configure() {
+  this->tx_active_ = false;
+  this->activity_at_ = 0;
+  this->header_seen_ = false;
+  this->mask_pending_ = this->busy_ != nullptr;  // once sx126x has set the chip up (it starts after us)
+}
+
+bool EsphomeRadio::wait_busy_() {
+  uint32_t start = millis();
+  while (this->busy_->digital_read()) {
+    if (millis() - start > BUSY_TIMEOUT_MS) {
+      ESP_LOGW(TAG, "Radio busy for over %" PRIu32 " ms", BUSY_TIMEOUT_MS);
+      return false;
+    }
+  }
+  return true;
+}
+
+// one SPI transaction as sx126x's write_opcode_(): opcode, then the parameters
+bool EsphomeRadio::command_(uint8_t opcode, const uint8_t *data, size_t len) {
+  this->sx126x_->enable();
+  bool ok = this->wait_busy_();
+  if (ok) {
+    this->sx126x_->transfer_byte(opcode);
+    for (size_t i = 0; i < len; i++)
+      this->sx126x_->transfer_byte(data[i]);
+  }
+  this->sx126x_->disable();
+  delayMicroseconds(1);
+  return ok;
+}
+
+// as sx126x's read_opcode_(): opcode, a status byte, then the data
+bool EsphomeRadio::read_(uint8_t opcode, uint8_t *data, size_t len, uint8_t *status) {
+  this->sx126x_->enable();
+  bool ok = this->wait_busy_();
+  if (ok) {
+    this->sx126x_->transfer_byte(opcode);
+    uint8_t st = this->sx126x_->transfer_byte(0x00);
+    if (status != nullptr)
+      *status = st;
+    for (size_t i = 0; i < len; i++)
+      data[i] = this->sx126x_->transfer_byte(0x00);
+  }
+  this->sx126x_->disable();
+  return ok;
+}
+
+uint16_t EsphomeRadio::irq_flags_() {
+  uint8_t buf[2] = {0, 0};
+  if (!this->read_(OP_GET_IRQ_STATUS, buf, 2))
+    return 0;
+  return (buf[0] << 8) | buf[1];
+}
+
+void EsphomeRadio::clear_irq_(uint16_t flags) {
+  uint8_t buf[2] = {(uint8_t) (flags >> 8), (uint8_t) flags};
+  this->command_(OP_CLR_IRQ_STATUS, buf, 2);
+}
+
+// in receive mode, also latch preamble / header flags (not routed to DIO1) for isReceiving(); DIO1
+// keeps signalling only what sx126x's set_mode_rx() routes to it
+void EsphomeRadio::set_rx_irq_mask_() {
+  uint16_t dio1 = IRQ_RX_DONE | IRQ_TIMEOUT | IRQ_CRC_ERR;
+  uint16_t irq = dio1 | IRQ_PREAMBLE | IRQ_SYNC_WORD | IRQ_HEADER_VALID | IRQ_HEADER_ERR;
+  uint8_t buf[8] = {(uint8_t) (irq >> 8), (uint8_t) irq, (uint8_t) (dio1 >> 8), (uint8_t) dio1, 0, 0, 0, 0};
+  this->command_(OP_SET_DIO_IRQ_PARAMS, buf, 8);
+}
+
+// a packet is coming in (preamble or header seen), as MeshCore's CustomSX1262::isReceiving(): the
+// Dispatcher then holds its send. Stale flags are cleared after a preamble's / a whole packet's airtime.
+bool EsphomeRadio::isReceiving() {
+  if (this->busy_ == nullptr || this->tx_active_ || this->mask_pending_)
     return false;
-  // ESPHome transmits synchronously and returns to receive afterwards
-  bool ok = this->sx126x_->transmit_packet(bytes, len) == sx126x::SX126xError::NONE;
+  uint16_t irq = this->irq_flags_();
+  uint32_t now = millis();
+  const uint16_t activity = IRQ_PREAMBLE | IRQ_SYNC_WORD | IRQ_HEADER_VALID | IRQ_HEADER_ERR;
+  if (irq & IRQ_HEADER_ERR) {
+    this->clear_irq_(activity);
+    this->activity_at_ = 0;
+    this->header_seen_ = false;
+    return false;
+  }
+  if (irq & IRQ_HEADER_VALID) {
+    if (!this->header_seen_) {
+      this->header_seen_ = true;
+      this->activity_at_ = now;
+      ESP_LOGD(TAG, "Packet coming in, send held");
+    }
+    if (now - this->activity_at_ > this->getEstAirtimeFor(255)) {
+      this->clear_irq_(activity);
+      this->activity_at_ = 0;
+      this->header_seen_ = false;
+      return false;
+    }
+    return true;
+  }
+  this->header_seen_ = false;
+  if (irq & IRQ_PREAMBLE) {
+    if (this->activity_at_ == 0)
+      this->activity_at_ = now;
+    double tsym = std::pow(2.0, this->sf_) / this->bw_hz_ * 1000.0;  // ms
+    if (now - this->activity_at_ > (uint32_t) ((this->preamble_ + 12.25) * tsym) + 10) {
+      this->clear_irq_(IRQ_PREAMBLE | IRQ_SYNC_WORD);
+      this->activity_at_ = 0;
+      return false;
+    }
+    return true;
+  }
+  this->activity_at_ = 0;
+  return false;
+}
+
+bool EsphomeRadio::startSendRaw(const uint8_t *bytes, int len) {
+  if (this->sx126x_ == nullptr || len <= 0 || len > 255)
+    return false;
+  if (this->busy_ == nullptr || !this->sx126x_->is_ready()) {
+    // ESPHome transmits synchronously and returns to receive afterwards
+    bool ok = this->sx126x_->transmit_packet(bytes, len) == sx126x::SX126xError::NONE;
+    if (ok)
+      this->tx_count_++;
+    this->send_done_ = ok;
+    return ok;
+  }
+  // a packet received just now and not read yet: let sx126x read it before the buffer is overwritten
+  this->sx126x_->loop();
+  // as sx126x's transmit_packet(), without waiting for the end
+  this->sx126x_->set_mode_standby(sx126x::STDBY_XOSC);
+  uint8_t params[6] = {(uint8_t) (this->preamble_ >> 8), (uint8_t) this->preamble_, 0x00 /* explicit header */,
+                       (uint8_t) len, (uint8_t) (this->crc_ ? 0x01 : 0x00), 0x00 /* standard IQ */};
+  bool ok = this->command_(OP_SET_PACKET_PARAMS, params, sizeof(params));
+  if (ok) {
+    this->sx126x_->enable();
+    ok = this->wait_busy_();
+    if (ok) {
+      this->sx126x_->transfer_byte(OP_WRITE_BUFFER);
+      this->sx126x_->transfer_byte(0x00);
+      for (int i = 0; i < len; i++)
+        this->sx126x_->transfer_byte(bytes[i]);
+    }
+    this->sx126x_->disable();
+    delayMicroseconds(1);
+  }
+  if (!ok) {
+    this->end_tx_(false);
+    return false;
+  }
+  this->sx126x_->set_mode_tx();
+  this->tx_active_ = true;
+  this->send_done_ = false;
+  this->tx_start_ = millis();
+  this->tx_airtime_ = this->getEstAirtimeFor(len);
+  return true;
+}
+
+// the send is over when the chip has left TX mode (sx126x's own loop takes the TX-done interrupt)
+void EsphomeRadio::loop() {
+  if (this->mask_pending_ && this->sx126x_ != nullptr && this->sx126x_->is_ready()) {
+    this->mask_pending_ = false;
+    this->set_rx_irq_mask_();
+  }
+  if (!this->tx_active_)
+    return;
+  uint32_t elapsed = millis() - this->tx_start_;
+  if (elapsed + 30 < this->tx_airtime_)
+    return;  // not before the expected airtime
+  uint8_t status = 0;
+  if (this->read_(OP_GET_STATUS, nullptr, 0, &status) && ((status >> 4) & 0x07) != CHIP_MODE_TX) {
+    ESP_LOGV(TAG, "TX done in %" PRIu32 " ms (estimate %" PRIu32 " ms)", elapsed, this->tx_airtime_);
+    this->end_tx_(true);
+  } else if (elapsed > std::max(this->tx_airtime_ * 2, TX_TIMEOUT_MIN_MS)) {
+    ESP_LOGW(TAG, "TX not finished after %" PRIu32 " ms", elapsed);
+    this->end_tx_(false);
+  }
+}
+
+// back to receive, as at the end of sx126x's transmit_packet()
+void EsphomeRadio::end_tx_(bool ok) {
+  this->tx_active_ = false;
+  uint8_t params[6] = {(uint8_t) (this->preamble_ >> 8), (uint8_t) this->preamble_, 0x00, 255,
+                       (uint8_t) (this->crc_ ? 0x01 : 0x00), 0x00};
+  this->clear_irq_(0xFFFF);
+  this->command_(OP_SET_PACKET_PARAMS, params, sizeof(params));
+  this->sx126x_->set_mode_rx();
+  this->set_rx_irq_mask_();
+  this->activity_at_ = 0;
+  this->header_seen_ = false;
   if (ok)
     this->tx_count_++;
   this->send_done_ = ok;
-  return ok;
+}
+
+void EsphomeRadio::onSendFinished() {
+  this->send_done_ = false;
+  if (this->tx_active_) {  // the Dispatcher gave up on this send
+    ESP_LOGW(TAG, "TX timed out, back to receive");
+    this->end_tx_(false);
+    this->send_done_ = false;
+  }
 }
 
 // ---------------------------------------------------------------- clock, RNG, tables
@@ -262,6 +473,7 @@ void MeshCoreComponent::setup() {
   this->load_contacts_();
   this->load_position_();
   this->load_radio_();
+  this->radio_.setup();
   this->load_channels_();
 
 #ifdef USE_MESHCORE_BLE
@@ -405,6 +617,7 @@ bool MeshCoreComponent::apply_radio_(uint32_t freq_hz, uint32_t bw_hz, uint8_t s
     this->sx126x_->set_spreading_factor(sf);
     this->sx126x_->set_coding_rate(cr - 4);  // LORA_CR_4_5 = 1
     this->sx126x_->configure();
+    this->radio_.after_configure();
   }
   this->freq_hz_ = freq_hz;
   this->radio_.set_lora_params(sf, LORA_BW_HZ[bw_idx], cr, this->radio_.preamble());
