@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased (branch channels_nvs)
+## v2 — 2026-11-29
 
 - `max_channels`: channel slots, default 40 (was 8), up to 255.
 - Channels added or removed in the app are kept in NVS; YAML channels stay fixed in the first slots.
 - Telemetry requests from contacts are answered (battery, optionally position), as the companion does;
   `telemetry_base` / `telemetry_location` set who gets them. Before, requests timed out (e.g. a
   "tracked client" in the Home Assistant integration).
+- Log tells discovered-only nodes (manual contact adding) from new contacts.
 
 ## v1 — 2026-11-29
 

@@ -351,8 +351,11 @@ void EsphomeMesh::onContactsFull() {
 }
 
 void EsphomeMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t *path) {
-  ESP_LOGI(TAG, "%s %s '%s' [%s], %u hop(s)", is_new ? "New" : "Advert from", adv_type_name(contact.type),
-           contact.name, hex_prefix(contact.id.pub_key).c_str(), (unsigned) (path_len & 63));
+  // with manual adding (app setting), a new node is only discovered and not put into the contacts
+  bool added = this->lookupContactByPubKey(contact.id.pub_key, PUB_KEY_SIZE) != nullptr;
+  ESP_LOGI(TAG, "%s %s '%s' [%s], %u hop(s)",
+           !is_new ? "Advert from" : (added ? "New" : "Discovered (not added to contacts)"),
+           adv_type_name(contact.type), contact.name, hex_prefix(contact.id.pub_key).c_str(), (unsigned) (path_len & 63));
   if (this->app_connected_()) {
     if (is_new) {
       this->write_contact_(PUSH_CODE_NEW_ADVERT, contact);

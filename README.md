@@ -1,10 +1,5 @@
 # esphome-meshcore
 
-> **Branch `channels_nvs`** (on top of v1): up to `max_channels` channel slots (default 40 instead of 8),
-> and channels added or removed in the MeshCore app are kept in NVS across reboots. Channels listed in
-> YAML stay fixed in the first slots. Use it with
-> `source: github://kernelorg/esphome-meshcore@channels_nvs`.
-
 ESPHome external component that runs a [MeshCore](https://github.com/meshcore-dev/MeshCore) node on an
 ESP32 with an SX126x radio. It uses ESPHome's own `sx126x` component and the **esp-idf** framework, so
 Ethernet, Wi-Fi, the Home Assistant API, OTA, MQTT and the rest of ESPHome work as usual.
@@ -38,7 +33,7 @@ esp32:
     type: esp-idf
 
 external_components:
-  - source: github://kernelorg/esphome-meshcore@v1
+  - source: github://kernelorg/esphome-meshcore@v2
     components: [meshcore]
 
 time:
@@ -159,6 +154,10 @@ connection at a time. The component uses its own NimBLE stack, so it cannot be c
 - The radio, the identity and the node type come from YAML. Channels added in the app are kept (see
   [Channels](#channels)); name, position and contact settings changed in the app apply until the next
   reboot; radio and TX power changes are refused unless they match the `sx126x` settings.
+- Contact adding follows the app's setting: with manual adding (the Home Assistant integration sets
+  it), heard nodes are only reported as discovered and stay out of the contacts until added from
+  the app. A contact's route (`out_path`) is learned when it answers (a message, a request, a path
+  discovery); until then messages to it are flooded.
 - App CLI commands: `ver`, `board`, `get name`, `get radio`, `get tx`, `get bat`, `uptime`,
   `get wifi.status|ssid|ip|rssi|enabled`, `set wifi.enabled 0|1`, `reboot`.
 

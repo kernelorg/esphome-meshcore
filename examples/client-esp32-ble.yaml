@@ -34,7 +34,7 @@ time:
   - platform: sntp
 
 external_components:
-  - source: github://kernelorg/esphome-meshcore@v1
+  - source: github://kernelorg/esphome-meshcore@v2
     components: [meshcore]
 
 # ---------------------------------------------------------------------------
