@@ -194,6 +194,8 @@ class EsphomeMesh : public BaseChatMesh {
   // companion protocol
   void set_transport(FrameTransport *t) { this->transport_ = t; }
   void set_ble_pin(uint32_t pin) { this->ble_pin_ = pin; }
+  // telemetry permissions, as the companion's: (env << 4) | (location << 2) | base; 0 deny, 1 favourites, 2 all
+  void set_telemetry_modes(uint8_t modes) { this->telemetry_modes_ = modes; }
   void handle_frame(uint8_t *frame, size_t len);  // frame has room for a terminating 0
   void companion_loop();
   void app_disconnected() { this->iter_started_ = false; }
@@ -231,9 +233,7 @@ class EsphomeMesh : public BaseChatMesh {
   void onChannelDataRecv(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint16_t data_type,
                          const uint8_t *data, size_t data_len) override;
   uint8_t onContactRequest(const ContactInfo &contact, uint32_t sender_timestamp, const uint8_t *data, uint8_t len,
-                           uint8_t *reply) override {
-    return 0;
-  }
+                           uint8_t *reply) override;
   void onContactResponse(const ContactInfo &contact, const uint8_t *data, uint8_t len) override;
   bool onContactPathRecv(ContactInfo &from, uint8_t *in_path, uint8_t in_path_len, uint8_t *out_path,
                          uint8_t out_path_len, uint8_t extra_type, uint8_t *extra, uint8_t extra_len) override;
@@ -378,6 +378,7 @@ class MeshCoreComponent : public Component {
   void set_advert_interval(uint32_t ms) { this->advert_interval_ms_ = ms; }
   void set_airtime_factor(float f) { this->airtime_factor_ = f; }
   void set_build_time(uint32_t t) { this->rtc_.set_base(t); }
+  void set_telemetry_modes(uint8_t modes) { this->telemetry_modes_ = modes; }
   void set_radio_info(uint32_t freq_hz, int8_t tx_power) {
     this->freq_hz_ = freq_hz;
     this->tx_power_ = tx_power;
@@ -483,6 +484,7 @@ class MeshCoreComponent : public Component {
   uint32_t advert_interval_ms_{0};
   float airtime_factor_{1.0f};
   uint32_t freq_hz_{869618000};
+  uint8_t telemetry_modes_{2};  // battery to everyone, location to no one
   std::string admin_password_;
   std::string guest_password_;
   bool guest_enabled_{false};

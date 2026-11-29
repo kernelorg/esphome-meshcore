@@ -94,6 +94,8 @@ two use different frequencies, bandwidths and sync words.
 | `guest_password` | — | `repeater` role: guest logins; `""` lets anyone log in as guest |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V, reported to apps and in repeater status |
 | `external_power` | `false` | no battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty |
+| `telemetry_base` | `all` | who gets this node's telemetry (battery) on request: `all`, `favourites` (contacts marked in the app) or `deny` |
+| `telemetry_location` | `deny` | the same for the node's position in telemetry |
 | `on_message` | — | automation for every received text message, see [Automations](#automations) |
 
 ### Channels
@@ -184,7 +186,9 @@ meshcore:
 ```
 
 The last valid reading is reported to the app (battery and stats), in repeater status and in
-telemetry. Nodes without a battery set `external_power: true`; MeshCore has no "mains powered" flag,
+telemetry. Other nodes (and the Home Assistant integration's "tracked clients") request this node's
+telemetry over the air; `telemetry_base` and `telemetry_location` decide who gets an answer. The app's
+telemetry settings apply until the next reboot. Nodes without a battery set `external_power: true`; MeshCore has no "mains powered" flag,
 and a 🔌 in the node name is the usual hint for other users.
 
 ## Repeater
