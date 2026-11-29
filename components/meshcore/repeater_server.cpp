@@ -372,6 +372,13 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
   MeshCoreComponent *p = this->parent_;
   while (*cmd == ' ')
     cmd++;
+  // optional "NN|" sequence prefix of the apps' CLI: strip it and reflect it in the reply, as upstream
+  if (strlen(cmd) > 4 && cmd[2] == '|' && size > 4) {
+    memcpy(reply, cmd, 3);
+    reply += 3;
+    size -= 3;
+    cmd += 3;
+  }
   const EsphomeRadio &r = p->radio();
   if (strcmp(cmd, "ver") == 0) {
     snprintf(reply, size, "%s (ESPHome)", FIRMWARE_VERSION);

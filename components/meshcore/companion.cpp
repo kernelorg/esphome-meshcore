@@ -678,6 +678,12 @@ void EsphomeMesh::handle_cli_(const char *cmd, char *reply, size_t size) {
   MeshCoreComponent *p = this->parent_;
   while (*cmd == ' ')
     cmd++;
+  if (strlen(cmd) > 4 && cmd[2] == '|' && size > 4) {  // optional "NN|" prefix, reflected in the reply
+    memcpy(reply, cmd, 3);
+    reply += 3;
+    size -= 3;
+    cmd += 3;
+  }
   if (strcmp(cmd, "ver") == 0) {
     snprintf(reply, size, "%s (Build: %s)", FIRMWARE_VERSION, FIRMWARE_BUILD_DATE);
   } else if (strcmp(cmd, "board") == 0) {
