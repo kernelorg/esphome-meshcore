@@ -38,6 +38,8 @@ CONF_FLOOD = "flood"
 CONF_TCP_PORT = "tcp_port"
 CONF_BATTERY_VOLTAGE = "battery_voltage"
 CONF_BLE = "ble"
+CONF_ADMIN_PASSWORD = "admin_password"
+CONF_GUEST_PASSWORD = "guest_password"
 CONF_PIN = "pin"
 
 _LOGGER = logging.getLogger(__name__)
@@ -135,6 +137,9 @@ CONFIG_SCHEMA = cv.Schema(
             cv.ensure_list(CHANNEL_SCHEMA), cv.Length(max=MAX_CHANNELS), _unique_channels
         ),
         cv.Optional(CONF_TCP_PORT): cv.port,
+        # repeater role: logins over the air (as MeshCore's simple_repeater, max 15 characters)
+        cv.Optional(CONF_ADMIN_PASSWORD): cv.All(cv.string_strict, cv.Length(min=1, max=15)),
+        cv.Optional(CONF_GUEST_PASSWORD): cv.All(cv.string, cv.Length(max=15)),
         cv.Optional(CONF_BATTERY_VOLTAGE): cv.use_id(sensor.Sensor),
         cv.Optional(CONF_BLE): cv.Schema(
             {
@@ -173,6 +178,8 @@ def _final_validate(config):
     full = fv.full_config.get()
     if CONF_TCP_PORT in config and not any(k in full for k in ("wifi", "ethernet", "openthread")):
         raise cv.Invalid("tcp_port needs a network component (wifi: or ethernet:)")
+    if (CONF_ADMIN_PASSWORD in config or CONF_GUEST_PASSWORD in config) and config[CONF_ROLE] != "repeater":
+        raise cv.Invalid("admin_password / guest_password need role: repeater")
     if CONF_BLE in config and any(k in full for k in ("esp32_ble", "esp32_ble_tracker", "esp32_ble_server")):
         raise cv.Invalid("meshcore ble uses its own NimBLE stack and cannot run next to esp32_ble components")
     return config
@@ -224,6 +231,14 @@ async def to_code(config):
         cg.add(var.set_radio_info(*info))
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
+    if CONF_ADMIN_PASSWORD in config or CONF_GUEST_PASSWORD in config:
+        cg.add(
+            var.set_passwords(
+                config.get(CONF_ADMIN_PASSWORD, ""),
+                config.get(CONF_GUEST_PASSWORD, ""),
+                CONF_GUEST_PASSWORD in config,
+            )
+        )
     if (ble := config.get(CONF_BLE)) is not None:
         from esphome.components.esp32 import add_idf_sdkconfig_option, include_builtin_idf_component
 

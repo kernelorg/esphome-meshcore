@@ -14,7 +14,8 @@ Arduino and Crypto calls they make on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS).
 - Contacts learned from adverts, kept across reboots (NVS).
 - Direct messages to and from contacts, with ACKs and path learning.
 - Group channels: `Public`, `#hashtag` channels and private channels with your own key.
-- `repeater` role: forwards flood and direct traffic like a MeshCore repeater.
+- `repeater` role: forwards flood and direct traffic like a MeshCore repeater; with `admin_password` /
+  `guest_password`, other nodes can log in for status, telemetry and neighbours, and admins get a remote CLI.
 - `on_message` trigger and `meshcore.send_message` / `meshcore.send_advert` actions.
 - MeshCore app connection (companion protocol) over TCP: contacts, direct and channel messages,
   repeater and room-server login, status, telemetry, trace and path discovery.
@@ -70,6 +71,8 @@ meshcore:
 | `airtime_factor` | `1.0` | MeshCore's TX airtime budget factor |
 | `max_contacts` | `100` | size of the contact table (4–500); ~185 bytes of RAM each (PSRAM when present) and 147 bytes of NVS. Changing it clears the saved contacts |
 | `channels` | `Public` | up to 8 channels, see below |
+| `admin_password` | — | `repeater` role: password for admin logins over the air (status, telemetry, neighbours, access list, remote CLI) |
+| `guest_password` | — | `repeater` role: password for guest logins (status, telemetry, neighbours); `""` lets anyone log in as guest |
 | `tcp_port` | — | TCP port for the MeshCore app (companion protocol, usually `5000`); needs `wifi:` or `ethernet:` |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V; reported to the app (battery, stats, own telemetry) |
 | `ble` | — | MeshCore app over Bluetooth LE: `pin` (default `123456`), `name` (default `MeshCore-<name>`) |
@@ -107,6 +110,26 @@ With both `ble` and `tcp_port`, replies go to the app that sent the last command
 With `wifi:`, the app can switch Wi-Fi with the CLI command `set wifi.enabled 0` / `1`; the choice
 is kept across reboots. Useful for a portable node: Wi-Fi off saves power and frees ADC2 pins
 (an ESP32 cannot read ADC2 while Wi-Fi runs), Wi-Fi on for OTA.
+
+### Repeater logins
+
+```yaml
+meshcore:
+  role: repeater
+  admin_password: !secret meshcore_admin_password
+  guest_password: ""        # open guest access; omit to allow admins only
+```
+
+As MeshCore's `simple_repeater`, a node logs in with one of the passwords and then gets:
+
+- guests and admins: status (uptime, battery, queue, packet counts, airtime, last SNR/RSSI),
+  telemetry (battery voltage), directly heard repeaters (neighbours), owner info;
+- admins: the access list and a remote CLI: `ver`, `clock`, `time <epoch>`, `advert`, `reboot`,
+  `neighbors`, `get name|radio|freq|tx|af|repeat|lat|lon|advert.interval|role`. Settings (`set ...`)
+  stay in YAML.
+
+Up to 16 logged-in clients are kept in RAM; after a reboot clients log in again.
+Without either password the node forwards traffic but ignores logins.
 
 ### Channels
 

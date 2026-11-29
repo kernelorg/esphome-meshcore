@@ -179,7 +179,10 @@ class EsphomeMesh : public BaseChatMesh {
  public:
   EsphomeMesh(MeshCoreComponent *parent, mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng,
               mesh::RTCClock &rtc, mesh::PacketManager &mgr, mesh::MeshTables &tables)
-      : BaseChatMesh(radio, ms, rng, rtc, mgr, tables), parent_(parent) {}
+      : BaseChatMesh(radio, ms, rng, rtc, mgr, tables), parent_(parent) {
+    for (auto &c : this->acl_)
+      c.permissions = 0xFF;
+  }
 
   mesh::LocalIdentity &identity() { return this->self_id; }
   void begin_mesh() { BaseChatMesh::begin(); }
@@ -238,6 +241,51 @@ class EsphomeMesh : public BaseChatMesh {
                    const uint8_t *path_hashes, uint8_t path_len) override;
   void onRawDataRecv(mesh::Packet *packet) override;
   void onControlDataRecv(mesh::Packet *packet) override;
+
+  // repeater server (login, ACL, status/telemetry/neighbour requests, admin CLI): repeater_server.cpp
+  int searchPeersByHash(const uint8_t *hash) override;
+  void getPeerSharedSecret(uint8_t *dest_secret, int peer_idx) override;
+  void onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret, uint8_t *data,
+                      size_t len) override;
+  bool onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t *secret, uint8_t *path, uint8_t path_len,
+                      uint8_t extra_type, uint8_t *extra, uint8_t extra_len) override;
+  void onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const mesh::Identity &sender, uint8_t *data,
+                      size_t len) override;
+  void onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32_t timestamp, const uint8_t *app_data,
+                    size_t app_data_len) override;
+
+  struct AclClient {
+    mesh::Identity id;
+    uint8_t permissions;  // PERM_ACL_* in the low 2 bits, 0xFF = free slot
+    uint8_t out_path_len;
+    uint8_t out_path[MAX_PATH_SIZE];
+    uint8_t shared_secret[PUB_KEY_SIZE];
+    uint32_t last_timestamp;  // by their clock
+    uint32_t last_activity;   // by ours
+    bool is_admin() const { return (this->permissions & 3) == 3; }
+  };
+  struct Neighbour {
+    mesh::Identity id;
+    uint32_t advert_timestamp;
+    uint32_t heard_timestamp;
+    int8_t snr;  // x4
+  };
+  static constexpr int ACL_SIZE = 16;
+  static constexpr int NEIGHBOURS_SIZE = 16;
+  bool server_enabled_() const;
+  AclClient *acl_find_(const uint8_t *pub_key);
+  AclClient *acl_put_(const mesh::Identity &id);
+  uint8_t handle_login_(const mesh::Identity &sender, const uint8_t *secret, uint32_t ts, const char *password,
+                        bool is_flood);
+  int handle_request_(AclClient *client, uint32_t ts, const uint8_t *payload, size_t len);
+  void handle_admin_cli_(const char *cmd, char *reply, size_t size);
+  void server_reply_(AclClient *client, const uint8_t *secret, mesh::Packet *req, const uint8_t *data, size_t len,
+                     uint8_t payload_type, uint32_t delay);
+  AclClient acl_[ACL_SIZE];
+  int acl_matches_[MAX_SEARCH_RESULTS];
+  int base_matches_{0};
+  Neighbour neighbours_[NEIGHBOURS_SIZE]{};
+  uint8_t reply_[MAX_PACKET_PAYLOAD];
 
   // companion helpers
   bool app_connected_() const { return this->transport_ != nullptr && this->transport_->connected(); }
@@ -332,6 +380,15 @@ class MeshCoreComponent : public Component {
     this->freq_hz_ = freq_hz;
     this->tx_power_ = tx_power;
   }
+  void set_passwords(const std::string &admin, const std::string &guest, bool guest_enabled) {
+    this->admin_password_ = admin;
+    this->guest_password_ = guest;
+    this->guest_enabled_ = guest_enabled;
+  }
+  const std::string &admin_password() const { return this->admin_password_; }
+  const std::string &guest_password() const { return this->guest_password_; }
+  bool guest_enabled() const { return this->guest_enabled_; }
+  uint32_t advert_interval_ms() const { return this->advert_interval_ms_; }
   void set_tcp_port(uint16_t port) { this->transports_.push_back(this->tcp_ = new TcpTransport(port)); }
 #ifdef USE_MESHCORE_BLE
   void set_ble(const std::string &name, uint32_t pin) {
@@ -415,6 +472,9 @@ class MeshCoreComponent : public Component {
   uint32_t advert_interval_ms_{0};
   float airtime_factor_{1.0f};
   uint32_t freq_hz_{869618000};
+  std::string admin_password_;
+  std::string guest_password_;
+  bool guest_enabled_{false};
   int8_t tx_power_{22};
   TcpTransport *tcp_{nullptr};
 #ifdef USE_MESHCORE_BLE

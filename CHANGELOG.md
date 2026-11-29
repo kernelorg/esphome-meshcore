@@ -12,7 +12,8 @@ First version.
 - Clock: system time when a `time:` component has set it, otherwise build time + uptime, moved forward by the mesh.
 - Contacts from adverts, saved in NVS (new ones after 15 s, refreshed adverts lazily after 5 min); up to
   `max_contacts` (default 100, max 500), the table in PSRAM when present; direct messages with ACK; group channels (`Public`, `#hashtag`, own key).
-- `repeater` role.
+- `repeater` role; `admin_password` / `guest_password`: logins over the air as `simple_repeater`, with
+  status, telemetry, neighbours, owner info, access list (admin) and a remote admin CLI.
 - `on_message` trigger; `meshcore.send_message` and `meshcore.send_advert` actions.
 - `tcp_port`: MeshCore app connection over TCP (companion protocol v14, as upstream `companion_radio`):
   contacts, messages and offline queue, channels, adverts, login/status/telemetry/binary requests,

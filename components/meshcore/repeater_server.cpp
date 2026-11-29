@@ -1,0 +1,492 @@
+// Repeater server side, after MeshCore's examples/simple_repeater: login with the admin or guest password,
+// an access list of logged-in clients, their status / telemetry / neighbour / owner requests, and a small
+// admin CLI over the air. The node stays a chat node too: peer lookups cover contacts and logged-in clients.
+#include "meshcore.h"
+
+#include "esphome/core/log.h"
+#include "esphome/core/application.h"
+
+#include <helpers/AdvertDataHelpers.h>
+#include <helpers/TxtDataHelpers.h>
+
+#include <algorithm>
+#include <ctime>
+
+namespace esphome {
+namespace meshcore {
+
+static const char *const TAG = "meshcore.repeater";
+
+static constexpr uint8_t PERM_ACL_GUEST = 0;
+static constexpr uint8_t PERM_ACL_ADMIN = 3;
+static constexpr uint8_t PERM_FREE = 0xFF;
+static constexpr uint8_t FIRMWARE_VER_LEVEL = 2;
+static constexpr uint32_t RESPONSE_DELAY_MS = 300;
+static constexpr uint32_t ACK_DELAY_MS = 200;
+static constexpr uint32_t CLI_REPLY_DELAY_MS = 600;
+static constexpr const char *FIRMWARE_VERSION = "v1.18.0-esphome";
+
+enum : uint8_t {
+  REQ_GET_STATUS = 0x01,
+  REQ_KEEP_ALIVE = 0x02,
+  REQ_GET_TELEMETRY = 0x03,
+  REQ_GET_ACCESS_LIST = 0x05,
+  REQ_GET_NEIGHBOURS = 0x06,
+  REQ_GET_OWNER_INFO = 0x07,
+};
+
+// reply to REQ_GET_STATUS, as upstream's RepeaterStats
+struct RepeaterStats {
+  uint16_t batt_milli_volts;
+  uint16_t curr_tx_queue_len;
+  int16_t noise_floor;
+  int16_t last_rssi;
+  uint32_t n_packets_recv;
+  uint32_t n_packets_sent;
+  uint32_t total_air_time_secs;
+  uint32_t total_up_time_secs;
+  uint32_t n_sent_flood, n_sent_direct;
+  uint32_t n_recv_flood, n_recv_direct;
+  uint16_t err_events;
+  int16_t last_snr;  // x4
+  uint16_t n_direct_dups, n_flood_dups;
+  uint32_t total_rx_air_time_secs;
+  uint32_t n_recv_errors;
+};
+
+static std::string key_prefix(const uint8_t *key) {
+  char buf[9];
+  mesh::Utils::toHex(buf, key, 4);
+  return buf;
+}
+
+bool EsphomeMesh::server_enabled_() const {
+  return this->parent_->role() == ROLE_REPEATER &&
+         (!this->parent_->admin_password().empty() || this->parent_->guest_enabled());
+}
+
+EsphomeMesh::AclClient *EsphomeMesh::acl_find_(const uint8_t *pub_key) {
+  for (auto &c : this->acl_) {
+    if (c.permissions != PERM_FREE && memcmp(c.id.pub_key, pub_key, PUB_KEY_SIZE) == 0)
+      return &c;
+  }
+  return nullptr;
+}
+
+// a free slot, else the least recently active client
+EsphomeMesh::AclClient *EsphomeMesh::acl_put_(const mesh::Identity &id) {
+  AclClient *c = this->acl_find_(id.pub_key);
+  if (c != nullptr)
+    return c;
+  c = &this->acl_[0];
+  for (auto &e : this->acl_) {
+    if (e.permissions == PERM_FREE) {
+      c = &e;
+      break;
+    }
+    if (e.last_activity < c->last_activity)
+      c = &e;
+  }
+  memset(c, 0, sizeof(*c));
+  c->id = id;
+  c->permissions = PERM_ACL_GUEST;
+  c->out_path_len = OUT_PATH_UNKNOWN;
+  return c;
+}
+
+// ---------------------------------------------------------------- peer lookup: contacts, then ACL clients
+
+int EsphomeMesh::searchPeersByHash(const uint8_t *hash) {
+  int n = BaseChatMesh::searchPeersByHash(hash);
+  this->base_matches_ = n;
+  for (int i = 0; i < ACL_SIZE && n < MAX_SEARCH_RESULTS; i++) {
+    if (this->acl_[i].permissions != PERM_FREE && this->acl_[i].id.isHashMatch(hash))
+      this->acl_matches_[n++ - this->base_matches_] = i;
+  }
+  return n;
+}
+
+void EsphomeMesh::getPeerSharedSecret(uint8_t *dest_secret, int peer_idx) {
+  if (peer_idx < this->base_matches_) {
+    BaseChatMesh::getPeerSharedSecret(dest_secret, peer_idx);
+  } else {
+    memcpy(dest_secret, this->acl_[this->acl_matches_[peer_idx - this->base_matches_]].shared_secret, PUB_KEY_SIZE);
+  }
+}
+
+bool EsphomeMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t *secret, uint8_t *path,
+                                 uint8_t path_len, uint8_t extra_type, uint8_t *extra, uint8_t extra_len) {
+  if (sender_idx < this->base_matches_)
+    return BaseChatMesh::onPeerPathRecv(packet, sender_idx, secret, path, path_len, extra_type, extra, extra_len);
+  AclClient &c = this->acl_[this->acl_matches_[sender_idx - this->base_matches_]];
+  c.out_path_len = mesh::Packet::copyPath(c.out_path, path, path_len);  // for direct replies
+  c.last_activity = this->getRTCClock()->getCurrentTime();
+  return false;  // no reciprocal path
+}
+
+// direct-heard repeaters, for REQ_GET_NEIGHBOURS
+void EsphomeMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32_t timestamp,
+                               const uint8_t *app_data, size_t app_data_len) {
+  BaseChatMesh::onAdvertRecv(packet, id, timestamp, app_data, app_data_len);
+  bool share = packet->hasTransportCodes() && packet->transport_codes[0] == 0 && packet->transport_codes[1] == 0;
+  if (packet->getPathHashCount() != 0 || share)
+    return;
+  AdvertDataParser parser(app_data, app_data_len);
+  if (!parser.isValid() || parser.getType() != ADV_TYPE_REPEATER)
+    return;
+  Neighbour *n = &this->neighbours_[0];
+  for (auto &e : this->neighbours_) {
+    if (id.matches(e.id)) {
+      n = &e;
+      break;
+    }
+    if (e.heard_timestamp < n->heard_timestamp)
+      n = &e;
+  }
+  n->id = id;
+  n->advert_timestamp = timestamp;
+  n->heard_timestamp = this->getRTCClock()->getCurrentTime();
+  n->snr = (int8_t) (packet->getSNR() * 4);
+}
+
+// ---------------------------------------------------------------- login
+
+uint8_t EsphomeMesh::handle_login_(const mesh::Identity &sender, const uint8_t *secret, uint32_t ts,
+                                   const char *password, bool is_flood) {
+  MeshCoreComponent *p = this->parent_;
+  AclClient *client = nullptr;
+  if (password[0] == 0)  // blank password: fine for a client already logged in
+    client = this->acl_find_(sender.pub_key);
+  if (client == nullptr) {
+    uint8_t perms;
+    if (!p->admin_password().empty() && p->admin_password() == password) {
+      perms = PERM_ACL_ADMIN;
+    } else if (p->guest_enabled() && p->guest_password() == password) {
+      perms = PERM_ACL_GUEST;
+    } else {
+      ESP_LOGW(TAG, "Login from [%s] refused: wrong password", key_prefix(sender.pub_key).c_str());
+      return 0;
+    }
+    client = this->acl_put_(sender);
+    if (ts <= client->last_timestamp) {
+      ESP_LOGW(TAG, "Login from [%s] refused: replayed", key_prefix(sender.pub_key).c_str());
+      return 0;
+    }
+    client->last_timestamp = ts;
+    client->permissions = perms;
+    memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
+    ESP_LOGI(TAG, "Login from [%s] as %s", key_prefix(sender.pub_key).c_str(), perms == PERM_ACL_ADMIN ? "admin" : "guest");
+  }
+  client->last_activity = this->getRTCClock()->getCurrentTime();
+  if (is_flood)
+    client->out_path_len = OUT_PATH_UNKNOWN;  // to be rediscovered
+
+  uint32_t now = this->getRTCClock()->getCurrentTimeUnique();
+  memcpy(this->reply_, &now, 4);
+  this->reply_[4] = RESP_SERVER_LOGIN_OK;
+  this->reply_[5] = 0;  // legacy keep-alive
+  this->reply_[6] = client->is_admin() ? 1 : 0;
+  this->reply_[7] = client->permissions;
+  this->getRNG()->random(&this->reply_[8], 4);
+  this->reply_[12] = FIRMWARE_VER_LEVEL;
+  return 13;
+}
+
+void EsphomeMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const mesh::Identity &sender,
+                                 uint8_t *data, size_t len) {
+  if (packet->getPayloadType() != PAYLOAD_TYPE_ANON_REQ || !this->server_enabled_() || len < 5)
+    return;
+  uint32_t ts;
+  memcpy(&ts, data, 4);
+  data[len] = 0;
+  if (!(data[4] == 0 || data[4] >= ' '))
+    return;  // anonymous region/owner/clock queries are not served
+  uint8_t reply_len = this->handle_login_(sender, secret, ts, (const char *) &data[4], packet->isRouteFlood());
+  if (reply_len == 0)
+    return;
+  AclClient *c = this->acl_find_(sender.pub_key);
+  if (packet->isRouteFlood()) {
+    // tell the sender the path to us, with the reply inside
+    mesh::Packet *path = this->createPathReturn(sender, secret, packet->path, packet->path_len, PAYLOAD_TYPE_RESPONSE,
+                                                this->reply_, reply_len);
+    if (path != nullptr)
+      this->sendFlood(path, RESPONSE_DELAY_MS);
+    return;
+  }
+  mesh::Packet *reply = this->createDatagram(PAYLOAD_TYPE_RESPONSE, sender, secret, this->reply_, reply_len);
+  if (reply == nullptr)
+    return;
+  if (c != nullptr && c->out_path_len != OUT_PATH_UNKNOWN) {
+    this->sendDirect(reply, c->out_path, c->out_path_len, RESPONSE_DELAY_MS);
+  } else {
+    this->sendFlood(reply, RESPONSE_DELAY_MS);
+  }
+}
+
+// ---------------------------------------------------------------- requests and CLI from logged-in clients
+
+void EsphomeMesh::server_reply_(AclClient *c, const uint8_t *secret, mesh::Packet *req, const uint8_t *data,
+                                size_t len, uint8_t payload_type, uint32_t delay) {
+  if (req->isRouteFlood() && payload_type == PAYLOAD_TYPE_RESPONSE) {
+    mesh::Packet *path =
+        this->createPathReturn(c->id, secret, req->path, req->path_len, PAYLOAD_TYPE_RESPONSE, data, len);
+    if (path != nullptr)
+      this->sendFlood(path, delay);
+    return;
+  }
+  mesh::Packet *reply = this->createDatagram(payload_type, c->id, secret, data, len);
+  if (reply == nullptr)
+    return;
+  if (c->out_path_len != OUT_PATH_UNKNOWN) {
+    this->sendDirect(reply, c->out_path, c->out_path_len, delay);
+  } else {
+    this->sendFlood(reply, delay);
+  }
+}
+
+int EsphomeMesh::handle_request_(AclClient *client, uint32_t ts, const uint8_t *payload, size_t len) {
+  MeshCoreComponent *p = this->parent_;
+  memcpy(this->reply_, &ts, 4);  // the sender's timestamp comes back as a tag
+  switch (payload[0]) {
+    case REQ_GET_STATUS: {
+      RepeaterStats st{};
+      st.batt_milli_volts = p->battery_millivolts();
+      st.curr_tx_queue_len = this->_mgr->getOutboundTotal();
+      st.noise_floor = (int16_t) this->_radio->getNoiseFloor();
+      st.last_rssi = (int16_t) this->_radio->getLastRSSI();
+      st.n_packets_recv = p->radio().rx_count();
+      st.n_packets_sent = p->radio().tx_count();
+      st.total_air_time_secs = this->getTotalAirTime() / 1000;
+      st.total_up_time_secs = this->_ms->getMillis() / 1000;
+      st.n_sent_flood = this->getNumSentFlood();
+      st.n_sent_direct = this->getNumSentDirect();
+      st.n_recv_flood = this->getNumRecvFlood();
+      st.n_recv_direct = this->getNumRecvDirect();
+      st.err_events = this->_err_flags;
+      st.last_snr = (int16_t) (this->_radio->getLastSNR() * 4);
+      st.total_rx_air_time_secs = this->getReceiveAirTime() / 1000;
+      memcpy(&this->reply_[4], &st, sizeof(st));
+      return 4 + sizeof(st);
+    }
+    case REQ_GET_TELEMETRY: {
+      // Cayenne LPP: channel 1 (self) voltage in 0.01 V
+      uint16_t cv = p->battery_millivolts() / 10;
+      this->reply_[4] = 1;
+      this->reply_[5] = 116;
+      this->reply_[6] = cv >> 8;
+      this->reply_[7] = cv & 0xFF;
+      return 8;
+    }
+    case REQ_GET_ACCESS_LIST: {
+      if (!client->is_admin() || len < 3 || payload[1] != 0 || payload[2] != 0)
+        return 0;
+      int ofs = 4;
+      for (auto &c : this->acl_) {
+        if (c.permissions == PERM_FREE || ofs + 7 > (int) sizeof(this->reply_) - 4)
+          continue;
+        memcpy(&this->reply_[ofs], c.id.pub_key, 6);
+        ofs += 6;
+        this->reply_[ofs++] = c.permissions;
+      }
+      return ofs;
+    }
+    case REQ_GET_NEIGHBOURS: {
+      if (len < 7 || payload[1] != 0)
+        return 0;
+      uint8_t count = payload[2];
+      uint16_t offset;
+      memcpy(&offset, &payload[3], 2);
+      uint8_t order = payload[5];
+      uint8_t prefix_len = std::min<uint8_t>(payload[6], PUB_KEY_SIZE);
+      Neighbour *sorted[NEIGHBOURS_SIZE];
+      int16_t total = 0;
+      for (auto &n : this->neighbours_) {
+        if (n.heard_timestamp > 0)
+          sorted[total++] = &n;
+      }
+      std::sort(sorted, sorted + total, [order](const Neighbour *a, const Neighbour *b) {
+        switch (order) {
+          case 1:
+            return a->heard_timestamp < b->heard_timestamp;
+          case 2:
+            return a->snr > b->snr;
+          case 3:
+            return a->snr < b->snr;
+          default:
+            return a->heard_timestamp > b->heard_timestamp;
+        }
+      });
+      uint8_t results[130];
+      int rofs = 0;
+      int16_t n_results = 0;
+      uint32_t now = this->getRTCClock()->getCurrentTime();
+      for (int i = 0; i < count && i + offset < total; i++) {
+        if (rofs + prefix_len + 5 > (int) sizeof(results))
+          break;
+        Neighbour *n = sorted[i + offset];
+        uint32_t ago = now - n->heard_timestamp;
+        memcpy(&results[rofs], n->id.pub_key, prefix_len);
+        rofs += prefix_len;
+        memcpy(&results[rofs], &ago, 4);
+        rofs += 4;
+        results[rofs++] = (uint8_t) n->snr;
+        n_results++;
+      }
+      int ofs = 4;
+      memcpy(&this->reply_[ofs], &total, 2);
+      ofs += 2;
+      memcpy(&this->reply_[ofs], &n_results, 2);
+      ofs += 2;
+      memcpy(&this->reply_[ofs], results, rofs);
+      return ofs + rofs;
+    }
+    case REQ_GET_OWNER_INFO: {
+      int n = snprintf((char *) &this->reply_[4], sizeof(this->reply_) - 4, "%s\n%s\n", FIRMWARE_VERSION,
+                       p->node_name().c_str());
+      return 4 + std::min<int>(n, sizeof(this->reply_) - 5);
+    }
+    default:
+      return 0;
+  }
+}
+
+void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
+  MeshCoreComponent *p = this->parent_;
+  while (*cmd == ' ')
+    cmd++;
+  const EsphomeRadio &r = p->radio();
+  if (strcmp(cmd, "ver") == 0) {
+    snprintf(reply, size, "%s (ESPHome)", FIRMWARE_VERSION);
+  } else if (strcmp(cmd, "clock") == 0) {
+    time_t t = this->getRTCClock()->getCurrentTime();
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    snprintf(reply, size, "%02d:%02d - %d/%d/%d UTC", tm.tm_hour, tm.tm_min, tm.tm_mday, tm.tm_mon + 1,
+             tm.tm_year + 1900);
+  } else if (strncmp(cmd, "time ", 5) == 0) {
+    uint32_t secs = strtoul(&cmd[5], nullptr, 10);
+    uint32_t curr = this->getRTCClock()->getCurrentTime();
+    if (secs > curr) {
+      this->getRTCClock()->setCurrentTime(secs);
+      snprintf(reply, size, "OK - clock set");
+    } else {
+      snprintf(reply, size, "ERR: clock cannot go backwards");
+    }
+  } else if (strcmp(cmd, "advert") == 0) {
+    p->send_advert(true);
+    snprintf(reply, size, "OK - Advert sent");
+  } else if (strcmp(cmd, "reboot") == 0) {
+    snprintf(reply, size, "OK - rebooting");
+    App.safe_reboot();
+  } else if (strcmp(cmd, "neighbors") == 0 || strcmp(cmd, "neighbours") == 0) {
+    size_t ofs = 0;
+    uint32_t now = this->getRTCClock()->getCurrentTime();
+    reply[0] = 0;
+    for (auto &n : this->neighbours_) {
+      if (n.heard_timestamp == 0 || ofs + 24 > size)
+        continue;
+      char hex[9];
+      mesh::Utils::toHex(hex, n.id.pub_key, 4);
+      ofs += snprintf(&reply[ofs], size - ofs, "%s%s:%lu:%d", ofs ? "\n" : "", hex,
+                      (unsigned long) (now - n.heard_timestamp), n.snr);
+    }
+    if (ofs == 0)
+      snprintf(reply, size, "-none-");
+  } else if (strcmp(cmd, "get name") == 0) {
+    snprintf(reply, size, "> %s", p->node_name().c_str());
+  } else if (strcmp(cmd, "get radio") == 0) {
+    snprintf(reply, size, "> %.3f,%.1f,%u,%u", p->freq_hz() / 1e6, r.bandwidth_hz() / 1000.0, r.spreading_factor(),
+             r.coding_rate());
+  } else if (strcmp(cmd, "get freq") == 0) {
+    snprintf(reply, size, "> %.3f", p->freq_hz() / 1e6);
+  } else if (strcmp(cmd, "get tx") == 0) {
+    snprintf(reply, size, "> %d", p->tx_power());
+  } else if (strcmp(cmd, "get af") == 0) {
+    snprintf(reply, size, "> %.1f", p->airtime_factor());
+  } else if (strcmp(cmd, "get repeat") == 0) {
+    snprintf(reply, size, "> on");
+  } else if (strcmp(cmd, "get lat") == 0) {
+    snprintf(reply, size, "> %.6f", p->latitude());
+  } else if (strcmp(cmd, "get lon") == 0) {
+    snprintf(reply, size, "> %.6f", p->longitude());
+  } else if (strcmp(cmd, "get advert.interval") == 0 || strcmp(cmd, "get flood.advert.interval") == 0) {
+    snprintf(reply, size, "> %lu", (unsigned long) (p->advert_interval_ms() / 60000));
+  } else if (strcmp(cmd, "get role") == 0) {
+    snprintf(reply, size, "> repeater");
+  } else if (strncmp(cmd, "set ", 4) == 0 || strncmp(cmd, "password ", 9) == 0) {
+    snprintf(reply, size, "Error: configured in ESPHome YAML");
+  } else {
+    snprintf(reply, size, "Unknown command");
+  }
+}
+
+void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
+                                 uint8_t *data, size_t len) {
+  if (sender_idx < this->base_matches_) {
+    BaseChatMesh::onPeerDataRecv(packet, type, sender_idx, secret, data, len);
+    return;
+  }
+  AclClient *c = &this->acl_[this->acl_matches_[sender_idx - this->base_matches_]];
+  if (len < 5)
+    return;
+  uint32_t ts;
+  memcpy(&ts, data, 4);
+
+  if (type == PAYLOAD_TYPE_REQ) {
+    if (ts <= c->last_timestamp)
+      return;  // replay
+    int reply_len = this->handle_request_(c, ts, &data[4], len - 4);
+    if (reply_len == 0)
+      return;
+    c->last_timestamp = ts;
+    c->last_activity = this->getRTCClock()->getCurrentTime();
+    ESP_LOGD(TAG, "Request 0x%02x from [%s]", data[4], key_prefix(c->id.pub_key).c_str());
+    this->server_reply_(c, secret, packet, this->reply_, reply_len, PAYLOAD_TYPE_RESPONSE, RESPONSE_DELAY_MS);
+  } else if (type == PAYLOAD_TYPE_TXT_MSG && c->is_admin()) {  // admin CLI
+    uint8_t flags = data[4] >> 2;
+    if (!(flags == TXT_TYPE_PLAIN || flags == TXT_TYPE_CLI_DATA || flags == TXT_TYPE_CLI_COMMAND))
+      return;
+    if (ts < c->last_timestamp)
+      return;  // replay
+    bool retry = ts == c->last_timestamp;
+    c->last_timestamp = ts;
+    c->last_activity = this->getRTCClock()->getCurrentTime();
+    data[len] = 0;
+    const char *command = (const char *) &data[5];
+    if (flags == TXT_TYPE_PLAIN) {  // legacy CLI: ACK the text
+      uint32_t ack;
+      mesh::Utils::sha256((uint8_t *) &ack, 4, data, 5 + strlen(command), c->id.pub_key, PUB_KEY_SIZE);
+      mesh::Packet *a = this->createAck(ack);
+      if (a != nullptr) {
+        if (c->out_path_len == OUT_PATH_UNKNOWN)
+          this->sendFlood(a, ACK_DELAY_MS);
+        else
+          this->sendDirect(a, c->out_path, c->out_path_len, ACK_DELAY_MS);
+      }
+    }
+    if (retry)
+      return;
+    uint8_t temp[166];
+    char *reply = (char *) &temp[5];
+    this->handle_admin_cli_(command, reply, sizeof(temp) - 5);
+    ESP_LOGI(TAG, "Admin [%s]: '%s' -> %s", key_prefix(c->id.pub_key).c_str(), command, reply);
+    size_t rlen = strlen(reply);
+    if (rlen == 0)
+      return;
+    uint32_t now = this->getRTCClock()->getCurrentTimeUnique();
+    if (now == ts)
+      now++;
+    memcpy(temp, &now, 4);
+    temp[4] = TXT_TYPE_CLI_DATA << 2;
+    mesh::Packet *r = this->createDatagram(PAYLOAD_TYPE_TXT_MSG, c->id, secret, temp, 5 + rlen);
+    if (r == nullptr)
+      return;
+    if (c->out_path_len == OUT_PATH_UNKNOWN)
+      this->sendFlood(r, CLI_REPLY_DELAY_MS);
+    else
+      this->sendDirect(r, c->out_path, c->out_path_len, CLI_REPLY_DELAY_MS);
+  }
+}
+
+}  // namespace meshcore
+}  // namespace esphome
