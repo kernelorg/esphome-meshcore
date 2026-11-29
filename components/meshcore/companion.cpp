@@ -22,7 +22,11 @@ static const char *const TAG = "meshcore";
 // protocol version this implementation follows (MeshCore companion v1.18)
 static constexpr uint8_t FIRMWARE_VER_CODE = 14;
 static constexpr const char *FIRMWARE_VERSION = "v1.18.0-esphome";
+#ifdef MESHCORE_BUILD_DATE
+static constexpr const char *FIRMWARE_BUILD_DATE = MESHCORE_BUILD_DATE;
+#else
 static constexpr const char *FIRMWARE_BUILD_DATE = __DATE__;
+#endif
 static constexpr int8_t MAX_LORA_TX_POWER = 22;
 static constexpr size_t OFFLINE_QUEUE_SIZE = 32;
 static constexpr size_t MAX_SIGN_DATA_LEN = 8 * 1024;

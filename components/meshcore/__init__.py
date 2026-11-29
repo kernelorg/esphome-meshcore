@@ -321,6 +321,10 @@ async def to_code(config):
     cg.add(var.set_advert_interval(0 if interval == "never" else interval.total_milliseconds))
     cg.add(var.set_airtime_factor(config[CONF_AIRTIME_FACTOR]))
     cg.add(var.set_build_time(int(time.time())))  # clock base when no time source has set the clock
+    # build date as upstream reports it to the apps ("29 Nov 2026"), independent of the locale
+    t = time.gmtime()
+    month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[t.tm_mon - 1]
+    cg.add_define("MESHCORE_BUILD_DATE", f"{t.tm_mday} {month} {t.tm_year}")
     for ch in config[CONF_CHANNELS]:
         cg.add(var.add_channel(ch[CONF_NAME], ch[CONF_KEY]))
 
