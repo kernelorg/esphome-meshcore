@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v6 — 2026-11-30
 
 - `telemetry_sensors`: ESPHome sensors in the node's telemetry (Cayenne LPP channels from 2, as
   upstream's environment sensors), with `telemetry_environment` for who gets them; a repeater sends
