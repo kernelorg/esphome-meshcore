@@ -254,6 +254,7 @@ void MeshCoreComponent::setup() {
   }
 
   this->load_contacts_();
+  this->load_position_();
   this->load_channels_();
 
 #ifdef USE_MESHCORE_BLE
@@ -286,6 +287,71 @@ void MeshCoreComponent::set_wifi_enabled(bool on) {
   ESP_LOGI(TAG, "Wi-Fi %s by the app", on ? "enabled" : "disabled");
 }
 #endif
+
+struct StoredPosition {
+  uint32_t magic;
+  uint8_t app_position;  // 1: lat/lon below were set from the app
+  uint8_t loc_policy;
+  int32_t lat_e6;
+  int32_t lon_e6;
+} __attribute__((packed));
+
+static constexpr uint32_t POSITION_MAGIC = 0x4D43504F;  // "MCPO"
+
+void MeshCoreComponent::load_position_() {
+  this->position_pref_ = global_preferences->make_preference<StoredPosition>(fnv1_hash("meshcore_position"), true);
+  StoredPosition sp{};
+  if (!this->position_pref_.load(&sp) || sp.magic != POSITION_MAGIC)
+    return;
+  this->advert_loc_policy_ = sp.loc_policy;
+  if (sp.app_position) {
+    this->app_position_ = true;
+    this->app_lat_e6_ = sp.lat_e6;
+    this->app_lon_e6_ = sp.lon_e6;
+    this->lat_ = sp.lat_e6 / 1e6;
+    this->lon_ = sp.lon_e6 / 1e6;
+    this->has_position_ = true;
+    ESP_LOGI(TAG, "Position from the app: %.5f, %.5f", this->lat_, this->lon_);
+  }
+}
+
+void MeshCoreComponent::save_position_() {
+  StoredPosition sp{};
+  sp.magic = POSITION_MAGIC;
+  sp.app_position = this->app_position_ ? 1 : 0;
+  sp.loc_policy = this->advert_loc_policy_;
+  sp.lat_e6 = this->app_lat_e6_;
+  sp.lon_e6 = this->app_lon_e6_;
+  this->position_pref_.save(&sp);
+  global_preferences->sync();
+}
+
+void MeshCoreComponent::set_app_position(int32_t lat_e6, int32_t lon_e6) {
+  if (lat_e6 == 0 && lon_e6 == 0) {
+    this->app_position_ = false;
+    this->lat_ = this->yaml_lat_;
+    this->lon_ = this->yaml_lon_;
+    this->has_position_ = this->yaml_has_position_;
+    ESP_LOGI(TAG, "App cleared its position%s", this->yaml_has_position_ ? ", back to the YAML one" : "");
+  } else {
+    this->app_position_ = true;
+    this->app_lat_e6_ = lat_e6;
+    this->app_lon_e6_ = lon_e6;
+    this->lat_ = lat_e6 / 1e6;
+    this->lon_ = lon_e6 / 1e6;
+    this->has_position_ = true;
+    ESP_LOGI(TAG, "App set the position: %.5f, %.5f (sent with the next advert)", this->lat_, this->lon_);
+  }
+  this->save_position_();
+}
+
+void MeshCoreComponent::set_advert_loc_policy(uint8_t policy) {
+  if (policy == this->advert_loc_policy_)
+    return;
+  this->advert_loc_policy_ = policy;
+  ESP_LOGI(TAG, "Adverts %s the position (app setting)", policy != 0 ? "include" : "leave out");
+  this->save_position_();
+}
 
 void MeshCoreComponent::load_channels_() {
   this->channels_pref_ =
@@ -505,7 +571,8 @@ void MeshCoreComponent::send_advert(bool flood) {
   if (this->mesh_ == nullptr)
     return;
   uint8_t type = this->role_ == ROLE_REPEATER ? ADV_TYPE_REPEATER : ADV_TYPE_CHAT;
-  mesh::Packet *pkt = this->mesh_->create_advert(type, this->node_name_.c_str(), this->has_position_, this->lat_,
+  mesh::Packet *pkt = this->mesh_->create_advert(type, this->node_name_.c_str(),
+                                                 this->has_position_ && this->advert_loc_policy_ != 0, this->lat_,
                                                  this->lon_);
   if (pkt == nullptr) {
     ESP_LOGW(TAG, "Advert: no free packet");

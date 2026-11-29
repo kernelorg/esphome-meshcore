@@ -152,8 +152,11 @@ connection at a time. The component uses its own NimBLE stack, so it cannot be c
 - Messages received while no app is connected are kept (up to 32, oldest channel message dropped
   first) and delivered when an app connects.
 - The radio, the identity and the node type come from YAML. Channels added in the app are kept (see
-  [Channels](#channels)); name, position and contact settings changed in the app apply until the next
-  reboot; radio and TX power changes are refused unless they match the `sx126x` settings.
+  [Channels](#channels)). A position set in the app is kept in NVS and used instead of `latitude` /
+  `longitude` (clearing it to 0, 0 goes back to them), and so is the app's choice whether adverts
+  carry the position; it goes out with the next advert. Name and contact settings changed in the app
+  apply until the next reboot; radio and TX power changes are refused unless they match the `sx126x`
+  settings.
 - Contact adding follows the app's setting: with manual adding (the Home Assistant integration sets
   it), heard nodes are only reported as discovered and stay out of the contacts until added from
   the app. A contact's route (`out_path`) is learned when it answers (a message, a request, a path

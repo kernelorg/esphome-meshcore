@@ -349,7 +349,6 @@ class EsphomeMesh : public BaseChatMesh {
   uint8_t manual_add_contacts_{0};
   uint8_t autoadd_config_{0};
   uint8_t autoadd_max_hops_{0};
-  uint8_t advert_loc_policy_{1};
   uint8_t multi_acks_{0};
   uint8_t telemetry_modes_{0};
   float rx_delay_base_{0};
@@ -369,11 +368,15 @@ class MeshCoreComponent : public Component {
   }
   void set_node_name(const std::string &name) { this->node_name_ = name; }
   void set_role(Role role) { this->role_ = role; }
-  void set_position(double lat, double lon) {
-    this->lat_ = lat;
-    this->lon_ = lon;
-    this->has_position_ = true;
+  void set_position(double lat, double lon) {  // from YAML
+    this->lat_ = this->yaml_lat_ = lat;
+    this->lon_ = this->yaml_lon_ = lon;
+    this->has_position_ = this->yaml_has_position_ = true;
   }
+  // from the app: kept in NVS and preferred over YAML; (0, 0) goes back to the YAML position
+  void set_app_position(int32_t lat_e6, int32_t lon_e6);
+  uint8_t advert_loc_policy() const { return this->advert_loc_policy_; }
+  void set_advert_loc_policy(uint8_t policy);
   void set_private_key(const std::vector<uint8_t> &key) { this->config_key_ = key; }
   void set_advert_interval(uint32_t ms) { this->advert_interval_ms_ = ms; }
   void set_airtime_factor(float f) { this->airtime_factor_ = f; }
@@ -478,6 +481,16 @@ class MeshCoreComponent : public Component {
   std::string node_name_;
   Role role_{ROLE_CLIENT};
   bool has_position_{false};
+  bool yaml_has_position_{false};
+  double yaml_lat_{0};
+  double yaml_lon_{0};
+  uint8_t advert_loc_policy_{1};  // 0: adverts without position, 1: with it (app setting)
+  ESPPreferenceObject position_pref_;
+  void load_position_();
+  void save_position_();
+  bool app_position_{false};
+  int32_t app_lat_e6_{0};
+  int32_t app_lon_e6_{0};
   double lat_{0};
   double lon_{0};
   std::vector<uint8_t> config_key_;

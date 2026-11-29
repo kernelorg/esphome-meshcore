@@ -855,7 +855,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     memcpy(&this->out_[i], &lon, 4);
     i += 4;
     this->out_[i++] = this->multi_acks_;
-    this->out_[i++] = this->advert_loc_policy_;
+    this->out_[i++] = p->advert_loc_policy();
     this->out_[i++] = this->telemetry_modes_;
     this->out_[i++] = this->manual_add_contacts_;
     const EsphomeRadio &r = p->radio();
@@ -969,8 +969,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     if (lat > 90e6 || lat < -90e6 || lon > 180e6 || lon < -180e6) {
       this->write_err_(ERR_CODE_ILLEGAL_ARG);
     } else {
-      p->set_position(lat / 1e6, lon / 1e6);
-      ESP_LOGW(TAG, "App set the position (until reboot; set latitude/longitude in YAML to keep it)");
+      p->set_app_position(lat, lon);
       this->write_ok_();
     }
   } else if (cmd == CMD_GET_DEVICE_TIME) {
@@ -1046,7 +1045,8 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
   } else if (cmd == CMD_EXPORT_CONTACT) {
     if (len < 1 + PUB_KEY_SIZE) {  // our own card
       uint8_t type = p->role() == ROLE_REPEATER ? ADV_TYPE_REPEATER : ADV_TYPE_CHAT;
-      mesh::Packet *pkt = this->create_advert(type, p->node_name().c_str(), p->has_position(), p->latitude(),
+      mesh::Packet *pkt = this->create_advert(type, p->node_name().c_str(),
+                                              p->has_position() && p->advert_loc_policy() != 0, p->latitude(),
                                               p->longitude());
       if (pkt == nullptr) {
         this->write_err_(ERR_CODE_TABLE_FULL);
@@ -1122,7 +1122,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     if (len >= 3)
       this->telemetry_modes_ = f[2];
     if (len >= 4)
-      this->advert_loc_policy_ = f[3];
+      p->set_advert_loc_policy(f[3]);
     if (len >= 5)
       this->multi_acks_ = f[4];
     this->write_ok_();

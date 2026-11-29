@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A position set in the app is kept in NVS and preferred over the YAML one; (0, 0) goes back to YAML.
+- The app's "position in adverts" setting is applied (it was accepted but ignored) and kept in NVS.
+
 ## v2 — 2026-11-29
 
 - `max_channels`: channel slots, default 40 (was 8), up to 255.
