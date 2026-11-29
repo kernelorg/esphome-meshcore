@@ -33,7 +33,7 @@ esp32:
     type: esp-idf
 
 external_components:
-  - source: github://kernelorg/esphome-meshcore@v4
+  - source: github://kernelorg/esphome-meshcore@v5
     components: [meshcore]
 
 time:

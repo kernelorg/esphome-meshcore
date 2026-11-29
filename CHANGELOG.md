@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v5 — 2026-11-29
 
 - Repeater: node discovery as `simple_repeater`. It answers discover requests, and the admin CLI
   `discover.neighbors` (the apps' "discover neighbours") fills the neighbour list from the answers;
