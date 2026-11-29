@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v4 — 2026-11-29
 
 - Client repeat: a client forwards other nodes' packets when the app turns repeat on with the radio
   on an off-grid frequency (433.000 / 869.495 / 918.000 MHz, as upstream), or with `client_repeat: true`
