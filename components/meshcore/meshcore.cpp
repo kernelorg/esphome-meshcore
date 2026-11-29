@@ -195,6 +195,20 @@ struct StoredContact {
   int32_t gps_lon;
 } __attribute__((packed));
 
+// channel slots set from the app (after the YAML ones)
+struct StoredChannel {
+  char name[32];
+  uint8_t secret[16];
+} __attribute__((packed));
+
+struct StoredChannels {
+  uint16_t version;
+  uint16_t count;  // MAX_GROUP_CHANNELS when written
+  StoredChannel slots[MAX_GROUP_CHANNELS];
+} __attribute__((packed));
+
+static constexpr uint16_t CHANNELS_VERSION = 1;
+
 struct StoredContacts {
   uint16_t version;
   uint16_t count;
@@ -229,7 +243,7 @@ void MeshCoreComponent::setup() {
   this->mesh_->begin_mesh();
   this->load_identity_();
 
-  for (size_t i = 0; i < this->channel_conf_.size() && i < MAX_GROUP_CHANNELS; i++) {
+  for (size_t i = 0; i < this->channel_conf_.size() && i < (size_t) MAX_GROUP_CHANNELS; i++) {
     const auto &cc = this->channel_conf_[i];
     ChannelDetails details;
     memset(&details, 0, sizeof(details));
@@ -239,6 +253,7 @@ void MeshCoreComponent::setup() {
   }
 
   this->load_contacts_();
+  this->load_channels_();
 
 #ifdef USE_MESHCORE_BLE
   if (this->ble_ != nullptr) {
@@ -270,6 +285,52 @@ void MeshCoreComponent::set_wifi_enabled(bool on) {
   ESP_LOGI(TAG, "Wi-Fi %s by the app", on ? "enabled" : "disabled");
 }
 #endif
+
+void MeshCoreComponent::load_channels_() {
+  this->channels_pref_ =
+      global_preferences->make_preference<StoredChannels>(fnv1_hash("meshcore_channels") ^ MAX_GROUP_CHANNELS, true);
+  auto *stored = static_cast<StoredChannels *>(heap_caps_calloc(1, sizeof(StoredChannels), MALLOC_CAP_8BIT));
+  if (stored == nullptr)
+    return;
+  int n = 0;
+  if (this->channels_pref_.load(stored) && stored->version == CHANNELS_VERSION) {
+    for (int i = this->yaml_channel_count(); i < MAX_GROUP_CHANNELS; i++) {
+      const StoredChannel &sc = stored->slots[i];
+      if (sc.name[0] == 0)
+        continue;  // free slot
+      ChannelDetails d;
+      memset(&d, 0, sizeof(d));
+      memcpy(d.name, sc.name, sizeof(d.name) - 1);
+      memcpy(d.channel.secret, sc.secret, sizeof(sc.secret));
+      this->mesh_->setChannel(i, d);
+      n++;
+    }
+  }
+  heap_caps_free(stored);
+  if (n > 0)
+    ESP_LOGI(TAG, "Restored %d channel(s) set from the app", n);
+}
+
+void MeshCoreComponent::save_channels_() {
+  auto *stored = static_cast<StoredChannels *>(heap_caps_calloc(1, sizeof(StoredChannels), MALLOC_CAP_8BIT));
+  if (stored == nullptr)
+    return;
+  stored->version = CHANNELS_VERSION;
+  stored->count = MAX_GROUP_CHANNELS;
+  int n = 0;
+  for (int i = this->yaml_channel_count(); i < MAX_GROUP_CHANNELS; i++) {
+    ChannelDetails d;
+    if (!this->mesh_->getChannel(i, d) || d.name[0] == 0)
+      continue;
+    memcpy(stored->slots[i].name, d.name, sizeof(stored->slots[i].name));
+    memcpy(stored->slots[i].secret, d.channel.secret, sizeof(stored->slots[i].secret));
+    n++;
+  }
+  this->channels_pref_.save(stored);
+  global_preferences->sync();
+  heap_caps_free(stored);
+  ESP_LOGI(TAG, "Saved %d channel(s) set from the app", n);
+}
 
 void MeshCoreComponent::reset_contacts_storage() {
   auto *stored = alloc_stored_contacts();
@@ -416,6 +477,10 @@ void MeshCoreComponent::loop() {
     this->mesh_->companion_loop();
 
   uint32_t now = millis();
+  if (this->channels_dirty_ && (int32_t) (now - this->channels_save_at_) >= 0) {
+    this->channels_dirty_ = false;
+    this->save_channels_();
+  }
   if (this->contacts_dirty_ && (int32_t) (now - this->contacts_save_at_) >= 0) {
     this->contacts_dirty_ = false;
     this->save_contacts_();
@@ -521,6 +586,8 @@ void MeshCoreComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "  Advert interval: %" PRIu32 " s", this->advert_interval_ms_ / 1000);
   for (const auto &cc : this->channel_conf_)
     ESP_LOGCONFIG(TAG, "  Channel: %s (%u-bit key)", cc.name.c_str(), (unsigned) cc.secret.size() * 8);
+  ESP_LOGCONFIG(TAG, "  Channel slots: %d (%d from YAML, the rest settable from the app)", MAX_GROUP_CHANNELS,
+                this->yaml_channel_count());
   if (this->mesh_ != nullptr)
     ESP_LOGCONFIG(TAG, "  Contacts: %d of %d", this->mesh_->getNumContacts(), MAX_CONTACTS);
   if (this->tcp_ != nullptr)

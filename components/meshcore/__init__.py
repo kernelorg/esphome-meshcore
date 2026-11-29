@@ -45,7 +45,8 @@ CONF_PIN = "pin"
 
 _LOGGER = logging.getLogger(__name__)
 
-MAX_CHANNELS = 8
+MAX_CHANNELS = 255  # the app gets the channel count in one byte
+CONF_MAX_CHANNELS = "max_channels"
 MESHCORE_SYNC_VALUE = [0x14, 0x24]  # SX126x registers for LoRa sync word 0x12 (private)
 PUBLIC_CHANNEL_KEY = "izOH6cXN6mrJ5e26oRXNcg=="  # MeshCore "Public" channel
 
@@ -134,6 +135,8 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_AIRTIME_FACTOR, default=1.0): cv.float_range(min=0.0, max=9.0),
         # the app gets max_contacts / 2 in one byte; ~185 bytes of RAM (PSRAM if present) and 147 bytes of NVS each
         cv.Optional(CONF_MAX_CONTACTS, default=100): cv.int_range(min=4, max=500),
+        # channel slots; YAML channels take the first ones, the app may fill the rest (kept in NVS)
+        cv.Optional(CONF_MAX_CHANNELS, default=40): cv.int_range(min=1, max=MAX_CHANNELS),
         cv.Optional(CONF_CHANNELS, default=[{CONF_NAME: "Public"}]): cv.All(
             cv.ensure_list(CHANNEL_SCHEMA), cv.Length(max=MAX_CHANNELS), _unique_channels
         ),
@@ -172,7 +175,7 @@ def _consume_sockets(config):
     return config
 
 
-CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, _consume_sockets)
+CONFIG_SCHEMA = cv.All(CONFIG_SCHEMA, _consume_sockets, lambda c: _channels_fit(c))
 
 
 def _final_validate(config):
@@ -189,6 +192,12 @@ def _final_validate(config):
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
+
+
+def _channels_fit(config):
+    if len(config[CONF_CHANNELS]) > config[CONF_MAX_CHANNELS]:
+        raise cv.Invalid(f"{len(config[CONF_CHANNELS])} channels do not fit max_channels {config[CONF_MAX_CHANNELS]}")
+    return config
 
 
 def _lora_params(radio_id):
@@ -302,7 +311,7 @@ async def to_code(config):
     # include dirs); the table sizes are global defines so both sides agree on the class layout.
     cg.add_library("MeshCore-ESPHome", None, f"symlink://{LIB_DIR}")
     cg.add_build_flag(f"-DMAX_CONTACTS={config[CONF_MAX_CONTACTS]}")
-    cg.add_build_flag(f"-DMAX_GROUP_CHANNELS={MAX_CHANNELS}")
+    cg.add_build_flag(f"-DMAX_GROUP_CHANNELS={config[CONF_MAX_CHANNELS]}")
 
 
 @automation.register_action(

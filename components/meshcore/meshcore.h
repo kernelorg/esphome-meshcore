@@ -434,6 +434,9 @@ class MeshCoreComponent : public Component {
   int8_t tx_power() const { return this->tx_power_; }
   const EsphomeRadio &radio() const { return this->radio_; }
   void reset_contacts_storage();
+  // channels: YAML ones are fixed in the first slots, slots after them can be set from the app (NVS)
+  int yaml_channel_count() const { return this->channel_conf_.size(); }
+  void channels_changed() { this->channels_save_at_ = millis() + 2000; this->channels_dirty_ = true; }
 #ifdef USE_SENSOR
   // the last valid reading is kept: an ADC2 pin cannot be read while Wi-Fi is on
   void set_battery_sensor(sensor::Sensor *s) {
@@ -458,6 +461,8 @@ class MeshCoreComponent : public Component {
  protected:
   void load_identity_();
   void load_contacts_();
+  void load_channels_();
+  void save_channels_();
   void save_contacts_();
   ContactInfo *find_contact_(const std::string &to);
 
@@ -504,6 +509,9 @@ class MeshCoreComponent : public Component {
   ESPPreferenceObject identity_pref_;
   ESPPreferenceObject contacts_pref_;
   bool contacts_dirty_{false};
+  bool channels_dirty_{false};
+  uint32_t channels_save_at_{0};
+  ESPPreferenceObject channels_pref_;
   uint32_t contacts_save_at_{0};
   uint32_t last_advert_{0};
   bool boot_advert_sent_{false};

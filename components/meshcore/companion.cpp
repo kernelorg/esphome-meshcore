@@ -1268,13 +1268,22 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
   } else if (cmd == CMD_SET_CHANNEL && len >= 2 + 32 + 32) {
     this->write_err_(ERR_CODE_UNSUPPORTED_CMD);  // 256-bit keys: not in the protocol yet
   } else if (cmd == CMD_SET_CHANNEL && len >= 2 + 32 + 16) {
+    uint8_t idx = f[1];
+    if (idx < p->yaml_channel_count()) {
+      ESP_LOGW(TAG, "App tried to change channel %u, which is set in YAML", idx);
+      this->write_err_(ERR_CODE_ILLEGAL_ARG);
+      return;
+    }
     ChannelDetails ch;
     memset(&ch, 0, sizeof(ch));
     memcpy(ch.name, &f[2], 31);
     memcpy(ch.channel.secret, &f[2 + 32], 16);
-    if (this->setChannel(f[1], ch)) {
-      ESP_LOGW(TAG, "App set channel %u to '%s' (until reboot; list it under 'channels' in YAML to keep it)", f[1],
-               ch.name);
+    if (this->setChannel(idx, ch)) {
+      if (ch.name[0] != 0)
+        ESP_LOGI(TAG, "App set channel %u to '%s'", idx, ch.name);
+      else
+        ESP_LOGI(TAG, "App removed channel %u", idx);
+      p->channels_changed();
       this->write_ok_();
     } else {
       this->write_err_(ERR_CODE_NOT_FOUND);

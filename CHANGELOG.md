@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (branch channels_nvs)
+
+- `max_channels`: channel slots, default 40 (was 8), up to 255.
+- Channels added or removed in the app are kept in NVS; YAML channels stay fixed in the first slots.
+
 ## v1 — 2026-11-29
 
 First release. MeshCore stack from upstream `companion-v1.18.0`, unmodified.

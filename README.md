@@ -1,5 +1,10 @@
 # esphome-meshcore
 
+> **Branch `channels_nvs`** (on top of v1): up to `max_channels` channel slots (default 40 instead of 8),
+> and channels added or removed in the MeshCore app are kept in NVS across reboots. Channels listed in
+> YAML stay fixed in the first slots. Use it with
+> `source: github://kernelorg/esphome-meshcore@channels_nvs`.
+
 ESPHome external component that runs a [MeshCore](https://github.com/meshcore-dev/MeshCore) node on an
 ESP32 with an SX126x radio. It uses ESPHome's own `sx126x` component and the **esp-idf** framework, so
 Ethernet, Wi-Fi, the Home Assistant API, OTA, MQTT and the rest of ESPHome work as usual.
@@ -81,7 +86,8 @@ two use different frequencies, bandwidths and sync words.
 | `advert_interval` | `12h` | how often a flood advert is sent; `never` sends only the one after boot |
 | `airtime_factor` | `1.0` | MeshCore's TX airtime budget factor |
 | `max_contacts` | `100` | contact table size (4–500); ~185 bytes of RAM each (PSRAM when present) and 147 bytes of NVS. Changing it clears the saved contacts |
-| `channels` | `Public` | up to 8 channels, see [Channels](#channels) |
+| `max_channels` | `40` | channel slots (1–255); YAML channels take the first ones, the app may fill the rest |
+| `channels` | `Public` | channels fixed in YAML, see [Channels](#channels) |
 | `tcp_port` | — | MeshCore app over TCP (usually `5000`); needs `wifi:` or `ethernet:` |
 | `ble` | — | MeshCore app over Bluetooth LE: `pin` (default `123456`), `name` (default `MeshCore-<name>`) |
 | `admin_password` | — | `repeater` role: admin logins (max 15 characters) |
@@ -105,6 +111,11 @@ A hashtag channel's key is derived from its exact name (`#tarnow` and `#tarnów`
 channels). For a private channel, generate a key with `openssl rand -base64 16` and enter the same
 name and key in the app on every device. The channel number used by the app and by Home Assistant
 is the position in this list, starting from 0.
+
+Channels from YAML take the first slots and cannot be changed from the app. The remaining slots, up
+to `max_channels`, can be added and removed in the app and are kept in NVS (128-bit keys, as the
+companion protocol). Changing `max_channels` clears the channels saved from the app; adding YAML
+channels takes the first app slots over.
 
 ### Clock
 
@@ -143,9 +154,9 @@ connection at a time. The component uses its own NimBLE stack, so it cannot be c
 - One app at a time; with both TCP and BLE, replies go to the app that sent the last command.
 - Messages received while no app is connected are kept (up to 32, oldest channel message dropped
   first) and delivered when an app connects.
-- The radio, the identity and the node type come from YAML. Name, position, channels and contact
-  settings changed in the app apply until the next reboot; radio and TX power changes are refused
-  unless they match the `sx126x` settings.
+- The radio, the identity and the node type come from YAML. Channels added in the app are kept (see
+  [Channels](#channels)); name, position and contact settings changed in the app apply until the next
+  reboot; radio and TX power changes are refused unless they match the `sx126x` settings.
 - App CLI commands: `ver`, `board`, `get name`, `get radio`, `get tx`, `get bat`, `uptime`,
   `get wifi.status|ssid|ip|rssi|enabled`, `set wifi.enabled 0|1`, `reboot`.
 
