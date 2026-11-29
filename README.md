@@ -93,6 +93,8 @@ two use different frequencies, bandwidths and sync words.
 | `client_repeat` | `false` | role `client`: also forward other nodes' packets on the `sx126x` frequency (see [Client repeat](#client-repeat)) |
 | `telemetry_base` | `all` | who gets this node's telemetry (battery) on request: `all`, `favourites` (contacts marked in the app) or `deny` |
 | `telemetry_location` | `deny` | the same for the node's position in telemetry |
+| `telemetry_environment` | `all` | the same for `telemetry_sensors` (a repeater sends them to logged-in admins only) |
+| `telemetry_sensors` | — | ESPHome sensors in telemetry, see [Sensors in telemetry](#sensors-in-telemetry) |
 | `on_message` | — | automation for every received text message, see [Automations](#automations) |
 
 ### Channels
@@ -197,6 +199,37 @@ settings changed in the app are kept in NVS and used instead of these options. T
 integration shows a node on its map (`device_tracker`) only from the position in its telemetry, not
 from adverts: set `telemetry_location: all` (or `favourites`) and a position on that node. Nodes without a battery set `external_power: true`; MeshCore has no "mains powered" flag,
 and a 🔌 in the node name is the usual hint for other users.
+
+### Sensors in telemetry
+
+Any ESPHome sensor can go into the node's telemetry, as upstream's environment sensors do (BME280,
+INA219, ...). Telemetry is Cayenne LPP: channel 1 is the node itself (battery, position), sensors take
+channels from 2 in list order. Give values of one device the same channel:
+
+```yaml
+meshcore:
+  telemetry_sensors:
+    - sensor: bme_temperature        # channel 2
+      type: temperature
+    - sensor: bme_humidity
+      type: humidity
+      channel: 2
+    - sensor: bme_pressure
+      type: pressure
+      channel: 2
+    - sensor: poe_voltage            # channel 3
+      type: voltage
+```
+
+The value goes out in the type's unit: `temperature` °C (0.1), `humidity` % (0.5), `pressure` hPa
+(0.1), `voltage` V (0.01), `current` A (0.001), `power` W, `energy` kWh (0.001), `illuminance` lx,
+`concentration` ppm, `distance` m (0.001), `altitude` m, `load` kg (0.001), `frequency` Hz,
+`percentage` %, `direction` °, `analog_input` (0.01), `generic`, `digital_input` / `presence` /
+`switch` (0 / 1). Convert other units with ESPHome filters; values outside a type's range are clipped.
+
+A client answers with the sensors when `telemetry_environment` (or the app's setting) allows it; a
+repeater sends them to logged-in admins, guests get the battery only, as `simple_repeater`. The apps
+and the Home Assistant integration show the values per channel.
 
 ## Client repeat
 

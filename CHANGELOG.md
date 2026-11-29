@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `telemetry_sensors`: ESPHome sensors in the node's telemetry (Cayenne LPP channels from 2, as
+  upstream's environment sensors), with `telemetry_environment` for who gets them; a repeater sends
+  them to logged-in admins.
+
 ## v5 — 2026-11-29
 
 - Repeater: node discovery as `simple_repeater`. It answers discover requests, and the admin CLI

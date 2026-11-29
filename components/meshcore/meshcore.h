@@ -501,6 +501,15 @@ class MeshCoreComponent : public Component {
     });
   }
 #endif
+#ifdef USE_SENSOR
+  // ESPHome sensors in telemetry, Cayenne LPP (type, channel 2..), for the environment permission
+  void add_telemetry_sensor(sensor::Sensor *s, uint8_t lpp_type, uint8_t channel) {
+    this->telemetry_sensors_.push_back({s, lpp_type, channel});
+  }
+#endif
+  // Cayenne LPP telemetry as upstream: channel 1 battery voltage (and position), then the sensors;
+  // returns the length written into buf
+  size_t build_telemetry(uint8_t *buf, size_t size, bool location, bool environment);
   // with external_power and no battery reading, report a full Li-ion cell (the protocol has no "mains" flag)
   uint16_t battery_millivolts() const {
     return this->battery_mv_ != 0 || !this->external_power_ ? this->battery_mv_ : 4200;
@@ -575,6 +584,14 @@ class MeshCoreComponent : public Component {
   uint16_t battery_mv_{0};
   bool external_power_{false};
   bool private_key_export_{false};
+#ifdef USE_SENSOR
+  struct TelemetrySensor {
+    sensor::Sensor *sensor;
+    uint8_t lpp_type;
+    uint8_t channel;
+  };
+  std::vector<TelemetrySensor> telemetry_sensors_;
+#endif
 #ifdef USE_WIFI
   ESPPreferenceObject wifi_pref_;
   bool wifi_restored_{false};

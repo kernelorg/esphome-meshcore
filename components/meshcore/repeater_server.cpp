@@ -364,13 +364,11 @@ int EsphomeMesh::handle_request_(AclClient *client, uint32_t ts, const uint8_t *
       return 4 + sizeof(st);
     }
     case REQ_GET_TELEMETRY: {
-      // Cayenne LPP: channel 1 (self) voltage in 0.01 V
-      uint16_t cv = p->battery_millivolts() / 10;
-      this->reply_[4] = 1;
-      this->reply_[5] = 116;
-      this->reply_[6] = cv >> 8;
-      this->reply_[7] = cv & 0xFF;
-      return 8;
+      // Cayenne LPP as simple_repeater: guests get the base telemetry (battery), admins also the sensors
+      // (unless their inverse mask leaves them out)
+      uint8_t mask = len >= 2 ? ~payload[1] : 0xFF;
+      bool env = client->is_admin() && (mask & 0x04);
+      return 4 + p->build_telemetry(&this->reply_[4], std::min<size_t>(128, sizeof(this->reply_) - 4), false, env);
     }
     case REQ_GET_ACCESS_LIST: {
       if (!client->is_admin() || len < 3 || payload[1] != 0 || payload[2] != 0)

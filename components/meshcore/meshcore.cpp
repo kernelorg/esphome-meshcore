@@ -583,6 +583,63 @@ void MeshCoreComponent::set_app_telemetry_modes(uint8_t modes) {
   ESP_LOGI(TAG, "Telemetry permissions set by the app: 0x%02X", modes);
 }
 
+// Cayenne LPP value encodings (size in bytes, multiplier, signed), as the apps' decoders (pycayennelpp)
+struct LppEncoding {
+  uint8_t type;
+  uint8_t size;
+  uint16_t mult;
+  bool is_signed;
+};
+static const LppEncoding LPP_ENCODINGS[] = {
+    {0, 1, 1, false},      {2, 2, 100, true},     {100, 4, 1, false},   {101, 2, 1, false},
+    {102, 1, 1, false},    {103, 2, 10, true},    {104, 1, 2, false},   {115, 2, 10, false},
+    {116, 2, 100, false},  {117, 2, 1000, false}, {118, 4, 1, false},   {120, 1, 1, false},
+    {121, 2, 1, true},     {122, 3, 1000, true},  {125, 2, 1, false},   {128, 2, 1, false},
+    {130, 4, 1000, false}, {131, 4, 1000, false}, {132, 2, 1, false},   {142, 1, 1, false},
+};
+
+static size_t lpp_put(uint8_t *buf, size_t size, uint8_t channel, uint8_t type, double value) {
+  const LppEncoding *enc = nullptr;
+  for (const auto &e : LPP_ENCODINGS) {
+    if (e.type == type)
+      enc = &e;
+  }
+  if (enc == nullptr || std::isnan(value) || size < 2u + enc->size)
+    return 0;
+  double scaled = std::round(value * enc->mult);
+  double max = std::ldexp(1.0, enc->size * 8 - (enc->is_signed ? 1 : 0)) - 1;
+  double min = enc->is_signed ? -max - 1 : 0;
+  int64_t v = (int64_t) std::max(min, std::min(max, scaled));
+  buf[0] = channel;
+  buf[1] = type;
+  for (int i = 0; i < enc->size; i++)
+    buf[2 + i] = (uint8_t) (v >> (8 * (enc->size - 1 - i)));
+  return 2 + enc->size;
+}
+
+size_t MeshCoreComponent::build_telemetry(uint8_t *buf, size_t size, bool location, bool environment) {
+  size_t n = lpp_put(buf, size, 1, 116, this->battery_millivolts() / 1000.0);
+  if (location && this->has_position_ && n + 11 <= size) {
+    int32_t vals[3] = {(int32_t) std::lround(this->lat_ * 10000), (int32_t) std::lround(this->lon_ * 10000), 0};
+    buf[n++] = 1;
+    buf[n++] = 136;  // GPS: 3-byte lat / lon (0.0001 deg), 3-byte altitude (0.01 m)
+    for (int32_t v : vals) {
+      buf[n++] = (v >> 16) & 0xFF;
+      buf[n++] = (v >> 8) & 0xFF;
+      buf[n++] = v & 0xFF;
+    }
+  }
+#ifdef USE_SENSOR
+  if (environment) {
+    for (const auto &t : this->telemetry_sensors_) {
+      if (t.sensor->has_state())
+        n += lpp_put(buf + n, size - n, t.channel, t.lpp_type, t.sensor->get_state());
+    }
+  }
+#endif
+  return n;
+}
+
 struct StoredRadio {
   uint32_t magic;
   uint32_t freq_khz;

@@ -44,6 +44,63 @@ CONF_PRIVATE_KEY_EXPORT = "private_key_export"
 CONF_TELEMETRY_BASE = "telemetry_base"
 CONF_TELEMETRY_LOCATION = "telemetry_location"
 TELEMETRY_MODES = {"deny": 0, "favourites": 1, "all": 2}
+CONF_TELEMETRY_ENVIRONMENT = "telemetry_environment"
+CONF_TELEMETRY_SENSORS = "telemetry_sensors"
+CONF_SENSOR = "sensor"
+CONF_TYPE = "type"
+# Cayenne LPP types for telemetry_sensors (values in these units; scaling as the apps' decoders)
+LPP_TYPES = {
+    "digital_input": 0,  # 0 / 1
+    "analog_input": 2,  # 0.01, signed
+    "generic": 100,  # unsigned integer
+    "illuminance": 101,  # lx
+    "presence": 102,  # 0 / 1
+    "temperature": 103,  # °C, 0.1
+    "humidity": 104,  # %, 0.5
+    "pressure": 115,  # hPa, 0.1
+    "voltage": 116,  # V, 0.01
+    "current": 117,  # A, 0.001
+    "frequency": 118,  # Hz
+    "percentage": 120,  # %
+    "altitude": 121,  # m, signed
+    "load": 122,  # kg, 0.001, signed
+    "concentration": 125,  # ppm
+    "power": 128,  # W
+    "distance": 130,  # m, 0.001
+    "energy": 131,  # kWh, 0.001
+    "direction": 132,  # °
+    "switch": 142,  # 0 / 1
+}
+TELEMETRY_SENSOR_SCHEMA = cv.Schema(
+    {
+        cv.Required(CONF_SENSOR): cv.use_id(sensor.Sensor),
+        cv.Required(CONF_TYPE): cv.one_of(*LPP_TYPES, lower=True),
+        # LPP channel: 1 is the node itself (battery, position); a sensor without one gets the channel
+        # after the highest so far (from 2), as upstream. Values of one device may share a channel.
+        cv.Optional(CONF_CHANNEL): cv.int_range(min=2, max=255),
+    }
+)
+
+
+def _telemetry_channels(sensors):
+    """A sensor without a channel gets the one after the highest so far (from 2), as upstream numbers
+    its sensors; give the same channel to values of one device."""
+    highest = 1
+    seen = set()
+    out = []
+    for s in sensors:
+        s = dict(s)
+        if CONF_CHANNEL not in s:
+            if highest >= 255:
+                raise cv.Invalid("telemetry_sensors: no free LPP channel left")
+            s[CONF_CHANNEL] = highest + 1
+        highest = max(highest, s[CONF_CHANNEL])
+        key = (s[CONF_CHANNEL], s[CONF_TYPE])
+        if key in seen:
+            raise cv.Invalid(f"telemetry_sensors: two '{s[CONF_TYPE]}' values on channel {s[CONF_CHANNEL]}")
+        seen.add(key)
+        out.append(s)
+    return out
 CONF_ADMIN_PASSWORD = "admin_password"
 CONF_GUEST_PASSWORD = "guest_password"
 CONF_PIN = "pin"
@@ -161,6 +218,11 @@ CONFIG_SCHEMA = cv.Schema(
         # who gets this node's telemetry on request (battery; position), as the companion's settings
         cv.Optional(CONF_TELEMETRY_BASE, default="all"): cv.one_of(*TELEMETRY_MODES, lower=True),
         cv.Optional(CONF_TELEMETRY_LOCATION, default="deny"): cv.one_of(*TELEMETRY_MODES, lower=True),
+        # who gets telemetry_sensors (clients; a repeater sends them to logged-in admins, as upstream)
+        cv.Optional(CONF_TELEMETRY_ENVIRONMENT, default="all"): cv.one_of(*TELEMETRY_MODES, lower=True),
+        cv.Optional(CONF_TELEMETRY_SENSORS, default=[]): cv.All(
+            cv.ensure_list(TELEMETRY_SENSOR_SCHEMA), cv.Length(max=24), _telemetry_channels
+        ),
         cv.Optional(CONF_BLE): cv.Schema(
             {
                 cv.Optional(CONF_NAME): cv.All(cv.string_strict, cv.Length(min=1, max=29)),
@@ -317,7 +379,9 @@ async def to_code(config):
             add_idf_sdkconfig_option(opt, val)
     cg.add(
         var.set_telemetry_modes(
-            TELEMETRY_MODES[config[CONF_TELEMETRY_BASE]] | (TELEMETRY_MODES[config[CONF_TELEMETRY_LOCATION]] << 2)
+            TELEMETRY_MODES[config[CONF_TELEMETRY_BASE]]
+            | (TELEMETRY_MODES[config[CONF_TELEMETRY_LOCATION]] << 2)
+            | (TELEMETRY_MODES[config[CONF_TELEMETRY_ENVIRONMENT]] << 4)
         )
     )
     if config[CONF_EXTERNAL_POWER]:
@@ -326,6 +390,9 @@ async def to_code(config):
         cg.add(var.set_client_repeat(True))
     if config[CONF_PRIVATE_KEY_EXPORT]:
         cg.add(var.set_private_key_export(True))
+    for t in config[CONF_TELEMETRY_SENSORS]:
+        sens = await cg.get_variable(t[CONF_SENSOR])
+        cg.add(var.add_telemetry_sensor(sens, LPP_TYPES[t[CONF_TYPE]], t[CONF_CHANNEL]))
     if CONF_BATTERY_VOLTAGE in config:
         cg.add(var.set_battery_sensor(await cg.get_variable(config[CONF_BATTERY_VOLTAGE])))
 

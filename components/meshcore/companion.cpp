@@ -160,6 +160,7 @@ static constexpr uint8_t STATS_TYPE_RADIO = 1;
 static constexpr uint8_t STATS_TYPE_PACKETS = 2;
 static constexpr uint8_t REQ_TYPE_GET_TELEMETRY_DATA = 0x03;
 static constexpr uint8_t TELEM_PERM_BASE = 0x01;
+static constexpr size_t TELEMETRY_MAX = 128;  // LPP bytes in a telemetry reply
 static constexpr uint8_t AUTO_ADD_CHAT = 1 << 1;
 static constexpr uint8_t AUTO_ADD_REPEATER = 1 << 2;
 static constexpr uint8_t AUTO_ADD_ROOM_SERVER = 1 << 3;
@@ -677,7 +678,8 @@ uint8_t EsphomeMesh::onContactRequest(const ContactInfo &contact, uint32_t sende
     return 0;
   };
   uint8_t perms = allowed(this->telemetry_modes_ & 3, TELEM_PERM_BASE) |
-                  allowed((this->telemetry_modes_ >> 2) & 3, 0x02 /* location */);
+                  allowed((this->telemetry_modes_ >> 2) & 3, 0x02 /* location */) |
+                  allowed((this->telemetry_modes_ >> 4) & 3, 0x04 /* environment */);
   perms &= ~data[1];  // the requester's inverse mask
   if ((perms & TELEM_PERM_BASE) == 0) {
     ESP_LOGD(TAG, "Telemetry request from '%s' not allowed", contact.name);
@@ -685,24 +687,11 @@ uint8_t EsphomeMesh::onContactRequest(const ContactInfo &contact, uint32_t sende
   }
   MeshCoreComponent *p = this->parent_;
   memcpy(reply, &sender_timestamp, 4);  // reflected as a tag
-  int i = 4;
-  uint16_t cv = p->battery_millivolts() / 10;
-  reply[i++] = 1;    // channel: self
-  reply[i++] = 116;  // LPP voltage, 0.01 V
-  reply[i++] = cv >> 8;
-  reply[i++] = cv & 0xFF;
-  if ((perms & 0x02) && p->has_position()) {
-    int32_t lat = std::lround(p->latitude() * 10000), lon = std::lround(p->longitude() * 10000), alt = 0;
-    reply[i++] = 1;
-    reply[i++] = 136;  // LPP GPS: 3-byte lat/lon (0.0001 deg), 3-byte altitude (0.01 m)
-    for (int32_t v : {lat, lon, alt}) {
-      reply[i++] = (v >> 16) & 0xFF;
-      reply[i++] = (v >> 8) & 0xFF;
-      reply[i++] = v & 0xFF;
-    }
-  }
-  ESP_LOGI(TAG, "Telemetry for '%s'%s", contact.name, (perms & 0x02) && p->has_position() ? " with position" : "");
-  return i;
+  bool loc = perms & 0x02, env = perms & 0x04;
+  size_t n = p->build_telemetry(&reply[4], TELEMETRY_MAX, loc, env);
+  ESP_LOGI(TAG, "Telemetry for '%s'%s%s", contact.name, loc && p->has_position() ? " with position" : "",
+           env ? " with sensors" : "");
+  return 4 + n;
 }
 
 // ---------------------------------------------------------------- app commands
@@ -1290,11 +1279,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     this->out_[i++] = 0;
     memcpy(&this->out_[i], this->self_id.pub_key, 6);
     i += 6;
-    uint16_t cv = p->battery_millivolts() / 10;
-    this->out_[i++] = 1;    // channel: self
-    this->out_[i++] = 116;  // LPP voltage
-    this->out_[i++] = cv >> 8;
-    this->out_[i++] = cv & 0xFF;
+    i += p->build_telemetry(&this->out_[i], TELEMETRY_MAX, true, true);  // all of it, as upstream
     this->write_(this->out_, i);
   } else if (cmd == CMD_SEND_BINARY_REQ && len >= 2 + PUB_KEY_SIZE) {
     ContactInfo *c = this->lookupContactByPubKey(&f[1], PUB_KEY_SIZE);
