@@ -443,7 +443,11 @@ class MeshCoreComponent : public Component {
     });
   }
 #endif
-  uint16_t battery_millivolts() const { return this->battery_mv_; }
+  // with external_power and no battery reading, report a full Li-ion cell (the protocol has no "mains" flag)
+  uint16_t battery_millivolts() const {
+    return this->battery_mv_ != 0 || !this->external_power_ ? this->battery_mv_ : 4200;
+  }
+  void set_external_power(bool on) { this->external_power_ = on; }
 #ifdef USE_WIFI
   bool wifi_enabled() const;
   void set_wifi_enabled(bool on);
@@ -485,6 +489,7 @@ class MeshCoreComponent : public Component {
   std::vector<FrameTransport *> transports_;
   FrameTransport *active_{nullptr};
   uint16_t battery_mv_{0};
+  bool external_power_{false};
 #ifdef USE_WIFI
   ESPPreferenceObject wifi_pref_;
   bool wifi_restored_{false};

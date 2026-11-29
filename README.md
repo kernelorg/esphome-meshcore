@@ -75,6 +75,7 @@ meshcore:
 | `guest_password` | — | `repeater` role: password for guest logins (status, telemetry, neighbours); `""` lets anyone log in as guest |
 | `tcp_port` | — | TCP port for the MeshCore app (companion protocol, usually `5000`); needs `wifi:` or `ethernet:` |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V; reported to the app (battery, stats, own telemetry) |
+| `external_power` | `false` | node without a battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as an empty battery. MeshCore has no "mains powered" flag; a 🔌 in the name is the usual hint |
 | `ble` | — | MeshCore app over Bluetooth LE: `pin` (default `123456`), `name` (default `MeshCore-<name>`) |
 | `on_message` | — | automation run for every received text message |
 

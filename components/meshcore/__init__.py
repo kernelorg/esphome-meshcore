@@ -38,6 +38,7 @@ CONF_FLOOD = "flood"
 CONF_TCP_PORT = "tcp_port"
 CONF_BATTERY_VOLTAGE = "battery_voltage"
 CONF_BLE = "ble"
+CONF_EXTERNAL_POWER = "external_power"
 CONF_ADMIN_PASSWORD = "admin_password"
 CONF_GUEST_PASSWORD = "guest_password"
 CONF_PIN = "pin"
@@ -141,6 +142,8 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_ADMIN_PASSWORD): cv.All(cv.string_strict, cv.Length(min=1, max=15)),
         cv.Optional(CONF_GUEST_PASSWORD): cv.All(cv.string, cv.Length(max=15)),
         cv.Optional(CONF_BATTERY_VOLTAGE): cv.use_id(sensor.Sensor),
+        # no battery: report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty
+        cv.Optional(CONF_EXTERNAL_POWER, default=False): cv.boolean,
         cv.Optional(CONF_BLE): cv.Schema(
             {
                 cv.Optional(CONF_NAME): cv.All(cv.string_strict, cv.Length(min=1, max=29)),
@@ -269,6 +272,8 @@ async def to_code(config):
             ("CONFIG_BTDM_CTRL_MODEM_SLEEP", False),  # controller buffers must not be in PSRAM
         ):
             add_idf_sdkconfig_option(opt, val)
+    if config[CONF_EXTERNAL_POWER]:
+        cg.add(var.set_external_power(True))
     if CONF_BATTERY_VOLTAGE in config:
         cg.add(var.set_battery_sensor(await cg.get_variable(config[CONF_BATTERY_VOLTAGE])))
 
