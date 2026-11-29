@@ -241,6 +241,12 @@ void MeshCoreComponent::setup() {
   this->mesh_ = new (mem) EsphomeMesh(this, this->radio_, this->clock_, this->rng_, this->rtc_, *this->pool_,
                                       this->tables_);
   this->mesh_->begin_mesh();
+  this->telemetry_pref_ = global_preferences->make_preference<uint16_t>(fnv1_hash("meshcore_telemetry"), true);
+  uint16_t stored_modes;
+  if (this->telemetry_pref_.load(&stored_modes) && (stored_modes >> 8) == 0xA5) {
+    this->telemetry_modes_ = stored_modes & 0xFF;
+    ESP_LOGI(TAG, "Telemetry permissions from the app: 0x%02X", this->telemetry_modes_);
+  }
   this->mesh_->set_telemetry_modes(this->telemetry_modes_);
   this->load_identity_();
 
@@ -351,6 +357,17 @@ void MeshCoreComponent::set_advert_loc_policy(uint8_t policy) {
   this->advert_loc_policy_ = policy;
   ESP_LOGI(TAG, "Adverts %s the position (app setting)", policy != 0 ? "include" : "leave out");
   this->save_position_();
+}
+
+void MeshCoreComponent::set_app_telemetry_modes(uint8_t modes) {
+  this->mesh_->set_telemetry_modes(modes);
+  if (modes == this->telemetry_modes_)
+    return;
+  this->telemetry_modes_ = modes;
+  uint16_t stored = 0xA500 | modes;
+  this->telemetry_pref_.save(&stored);
+  global_preferences->sync();
+  ESP_LOGI(TAG, "Telemetry permissions set by the app: 0x%02X", modes);
 }
 
 void MeshCoreComponent::load_channels_() {

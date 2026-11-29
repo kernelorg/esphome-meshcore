@@ -382,6 +382,8 @@ class MeshCoreComponent : public Component {
   void set_airtime_factor(float f) { this->airtime_factor_ = f; }
   void set_build_time(uint32_t t) { this->rtc_.set_base(t); }
   void set_telemetry_modes(uint8_t modes) { this->telemetry_modes_ = modes; }
+  // from the app: kept in NVS and preferred over the YAML telemetry_* options
+  void set_app_telemetry_modes(uint8_t modes);
   void set_radio_info(uint32_t freq_hz, int8_t tx_power) {
     this->freq_hz_ = freq_hz;
     this->tx_power_ = tx_power;
@@ -486,6 +488,7 @@ class MeshCoreComponent : public Component {
   double yaml_lon_{0};
   uint8_t advert_loc_policy_{1};  // 0: adverts without position, 1: with it (app setting)
   ESPPreferenceObject position_pref_;
+  ESPPreferenceObject telemetry_pref_;
   void load_position_();
   void save_position_();
   bool app_position_{false};

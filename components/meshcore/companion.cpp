@@ -1120,7 +1120,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
   } else if (cmd == CMD_SET_OTHER_PARAMS && len >= 2) {
     this->manual_add_contacts_ = f[1];
     if (len >= 3)
-      this->telemetry_modes_ = f[2];
+      p->set_app_telemetry_modes(f[2]);
     if (len >= 4)
       p->set_advert_loc_policy(f[3]);
     if (len >= 5)

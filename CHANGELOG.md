@@ -4,6 +4,8 @@
 
 - A position set in the app is kept in NVS and preferred over the YAML one; (0, 0) goes back to YAML.
 - The app's "position in adverts" setting is applied (it was accepted but ignored) and kept in NVS.
+- Telemetry permissions set in the app are kept in NVS and used instead of `telemetry_base` /
+  `telemetry_location` (before, a reboot went back to the YAML ones).
 
 ## v2 — 2026-11-29
 

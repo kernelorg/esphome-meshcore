@@ -189,8 +189,10 @@ meshcore:
 
 The last valid reading is reported to the app (battery and stats), in repeater status and in
 telemetry. Other nodes (and the Home Assistant integration's "tracked clients") request this node's
-telemetry over the air; `telemetry_base` and `telemetry_location` decide who gets an answer. The app's
-telemetry settings apply until the next reboot. Nodes without a battery set `external_power: true`; MeshCore has no "mains powered" flag,
+telemetry over the air; `telemetry_base` and `telemetry_location` decide who gets an answer. Telemetry
+settings changed in the app are kept in NVS and used instead of these options. The Home Assistant
+integration shows a node on its map (`device_tracker`) only from the position in its telemetry, not
+from adverts: set `telemetry_location: all` (or `favourites`) and a position on that node. Nodes without a battery set `external_power: true`; MeshCore has no "mains powered" flag,
 and a 🔌 in the node name is the usual hint for other users.
 
 ## Repeater
