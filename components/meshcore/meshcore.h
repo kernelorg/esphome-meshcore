@@ -52,6 +52,7 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   uint32_t bandwidth_hz() const { return this->bw_hz_; }
   uint8_t spreading_factor() const { return this->sf_; }
   uint8_t coding_rate() const { return this->cr_; }
+  uint16_t preamble() const { return this->preamble_; }
   uint32_t tx_count() const { return this->tx_count_; }
 
  protected:
@@ -362,10 +363,18 @@ class MeshCoreComponent : public Component {
   void loop() override;
   void dump_config() override;
 
-  void set_radio(sx126x::SX126x *sx) { this->radio_.set_sx126x(sx); }
+  void set_radio(sx126x::SX126x *sx) {
+    this->sx126x_ = sx;
+    this->radio_.set_sx126x(sx);
+  }
   void set_lora_params(uint8_t sf, uint32_t bw_hz, uint8_t cr, uint16_t preamble) {
     this->radio_.set_lora_params(sf, bw_hz, cr, preamble);
+    this->yaml_sf_ = sf;
+    this->yaml_bw_hz_ = bw_hz;
+    this->yaml_cr_ = cr;
   }
+  // client: forward other nodes' packets (YAML client_repeat; on any frequency)
+  void set_client_repeat(bool en) { this->yaml_repeat_ = this->repeat_ = en; }
   void set_node_name(const std::string &name) { this->node_name_ = name; }
   void set_role(Role role) { this->role_ = role; }
   void set_position(double lat, double lon) {  // from YAML
@@ -385,7 +394,7 @@ class MeshCoreComponent : public Component {
   // from the app: kept in NVS and preferred over the YAML telemetry_* options
   void set_app_telemetry_modes(uint8_t modes);
   void set_radio_info(uint32_t freq_hz, int8_t tx_power) {
-    this->freq_hz_ = freq_hz;
+    this->freq_hz_ = this->yaml_freq_hz_ = freq_hz;
     this->tx_power_ = tx_power;
   }
   void set_passwords(const std::string &admin, const std::string &guest, bool guest_enabled) {
@@ -437,6 +446,13 @@ class MeshCoreComponent : public Component {
   double latitude() const { return this->lat_; }
   double longitude() const { return this->lon_; }
   uint32_t freq_hz() const { return this->freq_hz_; }
+  bool forwards() const { return this->role_ == ROLE_REPEATER || this->repeat_; }
+  bool client_repeat() const { return this->repeat_; }
+  bool yaml_client_repeat() const { return this->yaml_repeat_; }
+  uint32_t yaml_freq_khz() const { return this->yaml_freq_hz_ / 1000; }
+  static bool repeat_freq_allowed(uint32_t freq_khz);  // upstream's client repeat frequencies
+  // from the app: radio and client repeat, kept in NVS over the YAML ones; false if not allowed
+  bool set_app_radio(uint32_t freq_khz, uint32_t bw_hz, uint8_t sf, uint8_t cr, bool repeat);
   int8_t tx_power() const { return this->tx_power_; }
   const EsphomeRadio &radio() const { return this->radio_; }
   void reset_contacts_storage();
@@ -490,6 +506,8 @@ class MeshCoreComponent : public Component {
   ESPPreferenceObject position_pref_;
   ESPPreferenceObject telemetry_pref_;
   void load_position_();
+  void load_radio_();
+  bool apply_radio_(uint32_t freq_hz, uint32_t bw_hz, uint8_t sf, uint8_t cr);
   void save_position_();
   bool app_position_{false};
   int32_t app_lat_e6_{0};
@@ -500,6 +518,14 @@ class MeshCoreComponent : public Component {
   uint32_t advert_interval_ms_{0};
   float airtime_factor_{1.0f};
   uint32_t freq_hz_{869618000};
+  uint32_t yaml_freq_hz_{869618000};
+  uint32_t yaml_bw_hz_{62500};
+  uint8_t yaml_sf_{8};
+  uint8_t yaml_cr_{5};
+  bool yaml_repeat_{false};
+  bool repeat_{false};
+  sx126x::SX126x *sx126x_{nullptr};
+  ESPPreferenceObject radio_pref_;
   uint8_t telemetry_modes_{2};  // battery to everyone, location to no one
   std::string admin_password_;
   std::string guest_password_;

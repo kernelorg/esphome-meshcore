@@ -89,6 +89,7 @@ two use different frequencies, bandwidths and sync words.
 | `guest_password` | — | `repeater` role: guest logins; `""` lets anyone log in as guest |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V, reported to apps and in repeater status |
 | `external_power` | `false` | no battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty |
+| `client_repeat` | `false` | role `client`: also forward other nodes' packets on the `sx126x` frequency (see [Client repeat](#client-repeat)) |
 | `telemetry_base` | `all` | who gets this node's telemetry (battery) on request: `all`, `favourites` (contacts marked in the app) or `deny` |
 | `telemetry_location` | `deny` | the same for the node's position in telemetry |
 | `on_message` | — | automation for every received text message, see [Automations](#automations) |
@@ -155,8 +156,9 @@ connection at a time. The component uses its own NimBLE stack, so it cannot be c
   [Channels](#channels)). A position set in the app is kept in NVS and used instead of `latitude` /
   `longitude` (clearing it to 0, 0 goes back to them), and so is the app's choice whether adverts
   carry the position; it goes out with the next advert. Name and contact settings changed in the app
-  apply until the next reboot; radio and TX power changes are refused unless they match the `sx126x`
-  settings.
+  apply until the next reboot. A client takes radio settings from the app (see
+  [Client repeat](#client-repeat)); a repeater refuses radio changes that do not match the `sx126x`
+  settings. TX power changes are refused unless they match `pa_power`.
 - Contact adding follows the app's setting: with manual adding (the Home Assistant integration sets
   it), heard nodes are only reported as discovered and stay out of the contacts until added from
   the app. A contact's route (`out_path`) is learned when it answers (a message, a request, a path
@@ -194,6 +196,18 @@ settings changed in the app are kept in NVS and used instead of these options. T
 integration shows a node on its map (`device_tracker`) only from the position in its telemetry, not
 from adverts: set `telemetry_location: all` (or `favourites`) and a position on that node. Nodes without a battery set `external_power: true`; MeshCore has no "mains powered" flag,
 and a 🔌 in the node name is the usual hint for other users.
+
+## Client repeat
+
+A client can forward other nodes' packets as well, like the stock companion firmware:
+
+- From the app (radio settings, "repeat"): as upstream, client repeat is allowed only on the off-grid
+  frequencies 433.000, 869.495 and 918.000 MHz, so the app switches the radio to one of them. The app's
+  radio settings and repeat flag are kept in NVS over the `sx126x` YAML ones; setting the YAML radio
+  again without repeat goes back to YAML. While on an off-grid frequency the node does not hear the
+  main mesh.
+- `client_repeat: true` in YAML: forwarding on the `sx126x` frequency itself, e.g. the main mesh. The
+  node still advertises as a client, not as a repeater. The app can turn it off (kept in NVS).
 
 ## Repeater
 

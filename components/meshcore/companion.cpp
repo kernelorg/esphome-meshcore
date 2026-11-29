@@ -833,7 +833,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     memset(&this->out_[i], 0, 20);
     strncpy((char *) &this->out_[i], FIRMWARE_VERSION, 19);
     i += 20;
-    this->out_[i++] = p->role() == ROLE_REPEATER ? 1 : 0;
+    this->out_[i++] = p->forwards() ? 1 : 0;
     this->out_[i++] = 0;  // path hash mode: 1-byte hashes
     this->write_(this->out_, i);
     ESP_LOGI(TAG, "App connected (protocol v%u)", this->app_ver_);
@@ -1084,13 +1084,24 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
       this->write_(&b, 1);
     }
   } else if (cmd == CMD_SET_RADIO_PARAMS && len >= 11) {
-    // the radio is configured in YAML (sx126x); accept only what it already runs
+    // a client takes the radio and client repeat from the app (kept in NVS), as upstream; a repeater keeps
+    // its YAML radio and accepts only what it already runs
     uint32_t freq, bw;
     memcpy(&freq, &f[1], 4);
     memcpy(&bw, &f[5], 4);
+    bool repeat = len >= 12 && f[11] != 0;
     const EsphomeRadio &r = p->radio();
-    if (freq == p->freq_hz() / 1000 && bw == r.bandwidth_hz() && f[9] == r.spreading_factor() &&
-        f[10] == r.coding_rate()) {
+    bool same = freq == p->freq_hz() / 1000 && bw == r.bandwidth_hz() && f[9] == r.spreading_factor() &&
+                f[10] == r.coding_rate();
+    if (p->role() != ROLE_REPEATER) {
+      if (p->set_app_radio(freq, bw, f[9], f[10], repeat)) {
+        this->write_ok_();
+      } else {
+        ESP_LOGW(TAG, "App radio %" PRIu32 " kHz / %" PRIu32 " Hz / SF%u / CR%u%s refused", freq, bw, f[9], f[10],
+                 repeat ? " with client repeat" : "");
+        this->write_err_(ERR_CODE_ILLEGAL_ARG);
+      }
+    } else if (same) {
       this->write_ok_();
     } else {
       ESP_LOGW(TAG, "App asked for radio %" PRIu32 " kHz / %" PRIu32 " Hz / SF%u / CR%u: set it in the sx126x YAML",
@@ -1471,8 +1482,21 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     uint8_t b[3] = {RESP_CODE_AUTOADD_CONFIG, this->autoadd_config_, this->autoadd_max_hops_};
     this->write_(b, 3);
   } else if (cmd == CMD_GET_ALLOWED_REPEAT_FREQ) {
-    uint8_t b = RESP_ALLOWED_REPEAT_FREQ;  // client repeat is not offered
-    this->write_(&b, 1);
+    // upstream's client repeat frequencies (kHz ranges), plus the YAML one with client_repeat
+    std::vector<uint32_t> freqs;
+    if (p->role() != ROLE_REPEATER) {
+      freqs = {433000, 869495, 918000};
+      if (p->yaml_client_repeat() && !MeshCoreComponent::repeat_freq_allowed(p->yaml_freq_khz()))
+        freqs.push_back(p->yaml_freq_khz());
+    }
+    int i = 0;
+    this->out_[i++] = RESP_ALLOWED_REPEAT_FREQ;
+    for (uint32_t fk : freqs) {
+      memcpy(&this->out_[i], &fk, 4);
+      memcpy(&this->out_[i + 4], &fk, 4);
+      i += 8;
+    }
+    this->write_(this->out_, i);
   } else if (cmd == CMD_SEND_RAW_PACKET && len >= 4) {
     mesh::Packet *pkt = this->obtainNewPacket();
     if (pkt == nullptr) {

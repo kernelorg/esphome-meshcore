@@ -39,6 +39,7 @@ CONF_TCP_PORT = "tcp_port"
 CONF_BATTERY_VOLTAGE = "battery_voltage"
 CONF_BLE = "ble"
 CONF_EXTERNAL_POWER = "external_power"
+CONF_CLIENT_REPEAT = "client_repeat"
 CONF_TELEMETRY_BASE = "telemetry_base"
 CONF_TELEMETRY_LOCATION = "telemetry_location"
 TELEMETRY_MODES = {"deny": 0, "favourites": 1, "all": 2}
@@ -150,6 +151,9 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_BATTERY_VOLTAGE): cv.use_id(sensor.Sensor),
         # no battery: report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty
         cv.Optional(CONF_EXTERNAL_POWER, default=False): cv.boolean,
+        # role client: also forward other nodes' packets, on the sx126x frequency (upstream allows it only on
+        # 433.000 / 869.495 / 918.000 MHz, which the app can switch to); the app's setting is kept in NVS
+        cv.Optional(CONF_CLIENT_REPEAT, default=False): cv.boolean,
         # who gets this node's telemetry on request (battery; position), as the companion's settings
         cv.Optional(CONF_TELEMETRY_BASE, default="all"): cv.one_of(*TELEMETRY_MODES, lower=True),
         cv.Optional(CONF_TELEMETRY_LOCATION, default="deny"): cv.one_of(*TELEMETRY_MODES, lower=True),
@@ -192,6 +196,8 @@ def _final_validate(config):
         raise cv.Invalid("tcp_port needs a network component (wifi: or ethernet:)")
     if (CONF_ADMIN_PASSWORD in config or CONF_GUEST_PASSWORD in config) and config[CONF_ROLE] != "repeater":
         raise cv.Invalid("admin_password / guest_password need role: repeater")
+    if config[CONF_CLIENT_REPEAT] and config[CONF_ROLE] == "repeater":
+        raise cv.Invalid("client_repeat is for role: client (a repeater always forwards)")
     if CONF_BLE in config and any(k in full for k in ("esp32_ble", "esp32_ble_tracker", "esp32_ble_server")):
         raise cv.Invalid("meshcore ble uses its own NimBLE stack and cannot run next to esp32_ble components")
     return config
@@ -294,6 +300,8 @@ async def to_code(config):
     )
     if config[CONF_EXTERNAL_POWER]:
         cg.add(var.set_external_power(True))
+    if config[CONF_CLIENT_REPEAT]:
+        cg.add(var.set_client_repeat(True))
     if CONF_BATTERY_VOLTAGE in config:
         cg.add(var.set_battery_sensor(await cg.get_variable(config[CONF_BATTERY_VOLTAGE])))
 

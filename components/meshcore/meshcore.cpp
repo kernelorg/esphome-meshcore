@@ -157,7 +157,7 @@ mesh::Packet *EsphomeMesh::create_advert(uint8_t type, const char *name, bool wi
 
 float EsphomeMesh::getAirtimeBudgetFactor() const { return this->parent_->airtime_factor(); }
 
-bool EsphomeMesh::allowPacketForward(const mesh::Packet *packet) { return this->parent_->role() == ROLE_REPEATER; }
+bool EsphomeMesh::allowPacketForward(const mesh::Packet *packet) { return this->parent_->forwards(); }
 
 void EsphomeMesh::logRx(mesh::Packet *packet, int len, float score) {
   ESP_LOGD(TAG, "RX len=%d type=%d route=%s path=%d snr=%.2f rssi=%.0f score=%.2f", len, packet->getPayloadType(),
@@ -261,6 +261,7 @@ void MeshCoreComponent::setup() {
 
   this->load_contacts_();
   this->load_position_();
+  this->load_radio_();
   this->load_channels_();
 
 #ifdef USE_MESHCORE_BLE
@@ -368,6 +369,81 @@ void MeshCoreComponent::set_app_telemetry_modes(uint8_t modes) {
   this->telemetry_pref_.save(&stored);
   global_preferences->sync();
   ESP_LOGI(TAG, "Telemetry permissions set by the app: 0x%02X", modes);
+}
+
+struct StoredRadio {
+  uint32_t magic;
+  uint32_t freq_khz;
+  uint32_t bw_hz;
+  uint8_t sf;
+  uint8_t cr;
+  uint8_t repeat;
+} __attribute__((packed));
+
+static constexpr uint32_t RADIO_MAGIC = 0x4D435241;  // "MCRA"
+
+// LoRa bandwidths of the SX126x, in the order of sx126x::SX126X_BW_7810 ..
+static const uint32_t LORA_BW_HZ[] = {7810, 10420, 15630, 20830, 31250, 41670, 62500, 125000, 250000, 500000};
+
+bool MeshCoreComponent::repeat_freq_allowed(uint32_t freq_khz) {
+  return freq_khz == 433000 || freq_khz == 869495 || freq_khz == 918000;
+}
+
+bool MeshCoreComponent::apply_radio_(uint32_t freq_hz, uint32_t bw_hz, uint8_t sf, uint8_t cr) {
+  int bw_idx = -1;
+  for (size_t k = 0; k < sizeof(LORA_BW_HZ) / sizeof(LORA_BW_HZ[0]); k++) {
+    if (bw_hz + bw_hz / 100 >= LORA_BW_HZ[k] && bw_hz <= LORA_BW_HZ[k] + LORA_BW_HZ[k] / 100)
+      bw_idx = k;
+  }
+  if (bw_idx < 0 || sf < 5 || sf > 12 || cr < 5 || cr > 8 || freq_hz < 150000000 || freq_hz > 960000000 ||
+      this->sx126x_ == nullptr)
+    return false;
+  if (freq_hz != this->freq_hz_ || LORA_BW_HZ[bw_idx] != this->radio_.bandwidth_hz() ||
+      sf != this->radio_.spreading_factor() || cr != this->radio_.coding_rate()) {
+    this->sx126x_->set_frequency(freq_hz);
+    this->sx126x_->set_bandwidth(static_cast<sx126x::SX126xBw>(sx126x::SX126X_BW_7810 + bw_idx));
+    this->sx126x_->set_spreading_factor(sf);
+    this->sx126x_->set_coding_rate(cr - 4);  // LORA_CR_4_5 = 1
+    this->sx126x_->configure();
+  }
+  this->freq_hz_ = freq_hz;
+  this->radio_.set_lora_params(sf, LORA_BW_HZ[bw_idx], cr, this->radio_.preamble());
+  return true;
+}
+
+void MeshCoreComponent::load_radio_() {
+  this->radio_pref_ = global_preferences->make_preference<StoredRadio>(fnv1_hash("meshcore_radio"), true);
+  StoredRadio sr{};
+  if (!this->radio_pref_.load(&sr) || sr.magic != RADIO_MAGIC)
+    return;
+  if (sr.repeat && !repeat_freq_allowed(sr.freq_khz) && !this->yaml_repeat_)
+    sr.repeat = 0;
+  if (!this->apply_radio_(sr.freq_khz * 1000, sr.bw_hz, sr.sf, sr.cr))
+    return;
+  this->repeat_ = sr.repeat != 0;
+  ESP_LOGI(TAG, "Radio from the app: %" PRIu32 " kHz, %" PRIu32 " Hz, SF%u, CR4/%u, client repeat %s", sr.freq_khz,
+           sr.bw_hz, sr.sf, sr.cr, this->repeat_ ? "on" : "off");
+}
+
+bool MeshCoreComponent::set_app_radio(uint32_t freq_khz, uint32_t bw_hz, uint8_t sf, uint8_t cr, bool repeat) {
+  if (repeat && this->role_ != ROLE_REPEATER && !repeat_freq_allowed(freq_khz) &&
+      !(this->yaml_repeat_ && freq_khz == this->yaml_freq_khz()))
+    return false;
+  if (!this->apply_radio_(freq_khz * 1000, bw_hz, sf, cr))
+    return false;
+  if (this->role_ != ROLE_REPEATER)
+    this->repeat_ = repeat;
+  StoredRadio sr{};
+  bool yaml = freq_khz == this->yaml_freq_khz() && this->radio_.bandwidth_hz() == this->yaml_bw_hz_ &&
+              sf == this->yaml_sf_ && cr == this->yaml_cr_ && this->repeat_ == this->yaml_repeat_;
+  if (!yaml) {
+    sr = {RADIO_MAGIC, freq_khz, this->radio_.bandwidth_hz(), sf, cr, (uint8_t) (this->repeat_ ? 1 : 0)};
+  }
+  this->radio_pref_.save(&sr);
+  global_preferences->sync();
+  ESP_LOGI(TAG, "Radio set by the app: %" PRIu32 " kHz, %" PRIu32 " Hz, SF%u, CR4/%u, client repeat %s%s", freq_khz,
+           this->radio_.bandwidth_hz(), sf, cr, this->repeat_ ? "on" : "off", yaml ? " (the YAML settings)" : "");
+  return true;
 }
 
 void MeshCoreComponent::load_channels_() {
@@ -664,7 +740,8 @@ std::string MeshCoreComponent::public_key_hex() const {
 void MeshCoreComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "MeshCore:");
   ESP_LOGCONFIG(TAG, "  Name: %s", this->node_name_.c_str());
-  ESP_LOGCONFIG(TAG, "  Role: %s", this->role_ == ROLE_REPEATER ? "repeater" : "client");
+  ESP_LOGCONFIG(TAG, "  Role: %s%s", this->role_ == ROLE_REPEATER ? "repeater" : "client",
+                this->repeat_ ? " (client repeat)" : "");
   ESP_LOGCONFIG(TAG, "  Public key: %s", this->public_key_hex().c_str());
   if (this->has_position_)
     ESP_LOGCONFIG(TAG, "  Position: %.6f, %.6f", this->lat_, this->lon_);

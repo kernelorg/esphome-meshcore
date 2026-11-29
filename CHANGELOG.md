@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Client repeat: a client forwards other nodes' packets when the app turns repeat on with the radio
+  on an off-grid frequency (433.000 / 869.495 / 918.000 MHz, as upstream), or with `client_repeat: true`
+  on the YAML frequency.
+- A client takes radio settings (frequency, bandwidth, SF, CR) from the app, kept in NVS; before they
+  were refused unless they matched YAML. Repeaters still refuse them.
+
 ## v3 — 2026-11-29
 
 - A position set in the app is kept in NVS and preferred over the YAML one; (0, 0) goes back to YAML.
