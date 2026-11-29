@@ -40,6 +40,7 @@ CONF_BATTERY_VOLTAGE = "battery_voltage"
 CONF_BLE = "ble"
 CONF_EXTERNAL_POWER = "external_power"
 CONF_CLIENT_REPEAT = "client_repeat"
+CONF_PRIVATE_KEY_EXPORT = "private_key_export"
 CONF_TELEMETRY_BASE = "telemetry_base"
 CONF_TELEMETRY_LOCATION = "telemetry_location"
 TELEMETRY_MODES = {"deny": 0, "favourites": 1, "all": 2}
@@ -154,6 +155,9 @@ CONFIG_SCHEMA = cv.Schema(
         # role client: also forward other nodes' packets, on the sx126x frequency (upstream allows it only on
         # 433.000 / 869.495 / 918.000 MHz, which the app can switch to); the app's setting is kept in NVS
         cv.Optional(CONF_CLIENT_REPEAT, default=False): cv.boolean,
+        # let the app read the private key (upstream ENABLE_PRIVATE_KEY_EXPORT), e.g. for the Home Assistant
+        # integration's MQTT auth tokens (LetsMesh); anyone reaching the TCP port can then read it
+        cv.Optional(CONF_PRIVATE_KEY_EXPORT, default=False): cv.boolean,
         # who gets this node's telemetry on request (battery; position), as the companion's settings
         cv.Optional(CONF_TELEMETRY_BASE, default="all"): cv.one_of(*TELEMETRY_MODES, lower=True),
         cv.Optional(CONF_TELEMETRY_LOCATION, default="deny"): cv.one_of(*TELEMETRY_MODES, lower=True),
@@ -302,6 +306,8 @@ async def to_code(config):
         cg.add(var.set_external_power(True))
     if config[CONF_CLIENT_REPEAT]:
         cg.add(var.set_client_repeat(True))
+    if config[CONF_PRIVATE_KEY_EXPORT]:
+        cg.add(var.set_private_key_export(True))
     if CONF_BATTERY_VOLTAGE in config:
         cg.add(var.set_battery_sensor(await cg.get_variable(config[CONF_BATTERY_VOLTAGE])))
 

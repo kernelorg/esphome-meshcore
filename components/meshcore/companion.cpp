@@ -104,6 +104,7 @@ enum : uint8_t {
   RESP_CODE_EXPORT_CONTACT = 11,
   RESP_CODE_BATT_AND_STORAGE = 12,
   RESP_CODE_DEVICE_INFO = 13,
+  RESP_CODE_PRIVATE_KEY = 14,
   RESP_CODE_DISABLED = 15,
   RESP_CODE_CONTACT_MSG_RECV_V3 = 16,
   RESP_CODE_CHANNEL_MSG_RECV_V3 = 17,
@@ -1154,6 +1155,12 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     memcpy(&this->out_[3], &used, 4);
     memcpy(&this->out_[7], &total, 4);
     this->write_(this->out_, 11);
+  } else if (cmd == CMD_EXPORT_PRIVATE_KEY && p->private_key_export()) {
+    // YAML private_key_export, as upstream's ENABLE_PRIVATE_KEY_EXPORT (e.g. MQTT auth tokens)
+    this->out_[0] = RESP_CODE_PRIVATE_KEY;
+    this->self_id.writeTo(&this->out_[1], 64);
+    this->write_(this->out_, 65);
+    ESP_LOGW(TAG, "Private key exported to the app");
   } else if (cmd == CMD_EXPORT_PRIVATE_KEY || cmd == CMD_IMPORT_PRIVATE_KEY) {
     uint8_t b = RESP_CODE_DISABLED;  // the identity comes from YAML or NVS
     this->write_(&b, 1);

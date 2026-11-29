@@ -89,6 +89,7 @@ two use different frequencies, bandwidths and sync words.
 | `guest_password` | — | `repeater` role: guest logins; `""` lets anyone log in as guest |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V, reported to apps and in repeater status |
 | `external_power` | `false` | no battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty |
+| `private_key_export` | `false` | the app may read the node's private key (upstream `ENABLE_PRIVATE_KEY_EXPORT`); needed for MQTT auth tokens, see [MQTT upload](#mqtt-upload-letsmesh) |
 | `client_repeat` | `false` | role `client`: also forward other nodes' packets on the `sx126x` frequency (see [Client repeat](#client-repeat)) |
 | `telemetry_base` | `all` | who gets this node's telemetry (battery) on request: `all`, `favourites` (contacts marked in the app) or `deny` |
 | `telemetry_location` | `deny` | the same for the node's position in telemetry |
@@ -292,13 +293,20 @@ automation:
           message: "Home: {{ states('sensor.outdoor_temperature') }} °C"
 ```
 
+### MQTT upload (LetsMesh)
+
+The integration can publish the packets the node hears to MQTT brokers such as LetsMesh (its "Manage
+MQTT Brokers" options). LetsMesh logs in with a token signed by the node's private key, which the
+integration reads from the node: set `private_key_export: true`. The TCP port has no login, so anyone
+who can reach it can then read the key and act as this node; keep the port on a trusted network.
+
 ## Limitations
 
 - No channel activity detection before transmitting (the ESPHome `sx126x` component has no CAD); a
   transmission blocks the ESPHome loop for its airtime (about 1 s at SF8 / 62.5 kHz).
 - Floods are sent without a region scope; region settings from the app are accepted but not applied.
-- No room server role, no anonymous region/owner/clock queries, no private key import or export from
-  the app.
+- No room server role, no anonymous region/owner/clock queries, no private key import from the app
+  (export only with `private_key_export`).
 
 ## Updating MeshCore
 

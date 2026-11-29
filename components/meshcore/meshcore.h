@@ -473,6 +473,8 @@ class MeshCoreComponent : public Component {
     return this->battery_mv_ != 0 || !this->external_power_ ? this->battery_mv_ : 4200;
   }
   void set_external_power(bool on) { this->external_power_ = on; }
+  void set_private_key_export(bool on) { this->private_key_export_ = on; }
+  bool private_key_export() const { return this->private_key_export_; }
 #ifdef USE_WIFI
   bool wifi_enabled() const;
   void set_wifi_enabled(bool on);
@@ -539,6 +541,7 @@ class MeshCoreComponent : public Component {
   FrameTransport *active_{nullptr};
   uint16_t battery_mv_{0};
   bool external_power_{false};
+  bool private_key_export_{false};
 #ifdef USE_WIFI
   ESPPreferenceObject wifi_pref_;
   bool wifi_restored_{false};

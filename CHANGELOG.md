@@ -5,6 +5,8 @@
 - Client repeat: a client forwards other nodes' packets when the app turns repeat on with the radio
   on an off-grid frequency (433.000 / 869.495 / 918.000 MHz, as upstream), or with `client_repeat: true`
   on the YAML frequency.
+- `private_key_export`: the app may read the private key (as upstream `ENABLE_PRIVATE_KEY_EXPORT`), for
+  the Home Assistant integration's MQTT auth tokens (LetsMesh).
 - A client takes radio settings (frequency, bandwidth, SF, CR) from the app, kept in NVS; before they
   were refused unless they matched YAML. Repeaters still refuse them.
 
