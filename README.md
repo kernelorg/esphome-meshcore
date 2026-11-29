@@ -68,7 +68,7 @@ meshcore:
 | `private_key` | generated | hex Ed25519 private key, 64 bytes (or 96: private + public). Without it a key is generated on first boot and kept in NVS |
 | `advert_interval` | `12h` | how often a flood advert is sent; `never` to send only the one after boot |
 | `airtime_factor` | `1.0` | MeshCore's TX airtime budget factor |
-| `max_contacts` | `32` | size of the contact table (4–100) |
+| `max_contacts` | `100` | size of the contact table (4–500); ~185 bytes of RAM each (PSRAM when present) and 147 bytes of NVS. Changing it clears the saved contacts |
 | `channels` | `Public` | up to 8 channels, see below |
 | `tcp_port` | — | TCP port for the MeshCore app (companion protocol, usually `5000`); needs `wifi:` or `ethernet:` |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V; reported to the app (battery, stats, own telemetry) |

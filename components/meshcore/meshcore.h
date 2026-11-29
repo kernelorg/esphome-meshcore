@@ -353,7 +353,14 @@ class MeshCoreComponent : public Component {
   void on_message(const std::string &sender, const std::string &channel, const std::string &text) {
     this->message_callback_.call(sender, channel, text);
   }
-  void contacts_changed() { this->contacts_dirty_since_ = millis() | 1; }
+  // contacts are written to NVS after a short delay for new/removed contacts and path changes, and
+  // lazily (minutes) for a refreshed advert of a known one, to spare the flash
+  void contacts_changed(bool lazy = false) {
+    uint32_t at = millis() + (lazy ? 300000 : 15000);
+    if (!this->contacts_dirty_ || (int32_t) (at - this->contacts_save_at_) < 0)
+      this->contacts_save_at_ = at;
+    this->contacts_dirty_ = true;
+  }
   Role role() const { return this->role_; }
   float airtime_factor() const { return this->airtime_factor_; }
   void set_airtime_factor_runtime(float f) { this->airtime_factor_ = f; }
@@ -429,7 +436,8 @@ class MeshCoreComponent : public Component {
 
   ESPPreferenceObject identity_pref_;
   ESPPreferenceObject contacts_pref_;
-  uint32_t contacts_dirty_since_{0};
+  bool contacts_dirty_{false};
+  uint32_t contacts_save_at_{0};
   uint32_t last_advert_{0};
   bool boot_advert_sent_{false};
   bool clock_warned_{false};

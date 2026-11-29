@@ -379,7 +379,7 @@ void EsphomeMesh::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t
     p->recv_timestamp = this->getRTCClock()->getCurrentTime();
     p->path_len = mesh::Packet::copyPath(p->path, path, path_len);
   }
-  this->parent_->contacts_changed();
+  this->parent_->contacts_changed(!is_new);  // a known contact's refreshed advert can wait
 }
 
 void EsphomeMesh::onContactPathUpdated(const ContactInfo &contact) {

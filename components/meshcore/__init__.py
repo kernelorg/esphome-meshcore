@@ -129,7 +129,8 @@ CONFIG_SCHEMA = cv.Schema(
             cv.one_of("never", lower=True), cv.positive_time_period_milliseconds
         ),
         cv.Optional(CONF_AIRTIME_FACTOR, default=1.0): cv.float_range(min=0.0, max=9.0),
-        cv.Optional(CONF_MAX_CONTACTS, default=32): cv.int_range(min=4, max=100),
+        # the app gets max_contacts / 2 in one byte; ~185 bytes of RAM (PSRAM if present) and 147 bytes of NVS each
+        cv.Optional(CONF_MAX_CONTACTS, default=100): cv.int_range(min=4, max=500),
         cv.Optional(CONF_CHANNELS, default=[{CONF_NAME: "Public"}]): cv.All(
             cv.ensure_list(CHANNEL_SCHEMA), cv.Length(max=MAX_CHANNELS), _unique_channels
         ),

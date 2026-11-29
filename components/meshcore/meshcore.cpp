@@ -12,6 +12,8 @@
 #endif
 
 #include <esp_random.h>
+#include <esp_heap_caps.h>
+#include <new>
 #include <cmath>
 #include <ctime>
 
@@ -22,7 +24,6 @@ static const char *const TAG = "meshcore";
 
 static constexpr uint32_t MIN_VALID_TIME = 1700000000;  // 2023-11: anything earlier means "system clock not set"
 static constexpr size_t RX_QUEUE_MAX = 8;
-static constexpr uint32_t CONTACTS_SAVE_DELAY_MS = 15000;
 static constexpr uint32_t BOOT_ADVERT_DELAY_MS = 15000;
 static constexpr uint32_t IDENTITY_MAGIC = 0x4D434944;  // "MCID"
 static constexpr uint16_t CONTACTS_VERSION = 1;
@@ -200,13 +201,31 @@ struct StoredContacts {
   StoredContact contacts[MAX_CONTACTS];
 } __attribute__((packed));
 
+// temporary buffer for the NVS copy of the contacts (PSRAM when available)
+static StoredContacts *alloc_stored_contacts() {
+  void *mem = heap_caps_calloc(1, sizeof(StoredContacts), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (mem == nullptr)
+    mem = heap_caps_calloc(1, sizeof(StoredContacts), MALLOC_CAP_8BIT);
+  return static_cast<StoredContacts *>(mem);
+}
+
 void MeshCoreComponent::add_channel(const std::string &name, const std::vector<uint8_t> &secret) {
   this->channel_conf_.push_back({name, secret});
 }
 
 void MeshCoreComponent::setup() {
   this->pool_ = new StaticPoolPacketManager(16);
-  this->mesh_ = new EsphomeMesh(this, this->radio_, this->clock_, this->rng_, this->rtc_, *this->pool_, this->tables_);
+  // the contact table lives in the mesh object: put it in PSRAM when there is one
+  void *mem = heap_caps_malloc(sizeof(EsphomeMesh), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (mem == nullptr)
+    mem = heap_caps_malloc(sizeof(EsphomeMesh), MALLOC_CAP_8BIT);
+  if (mem == nullptr) {
+    ESP_LOGE(TAG, "No memory for %u bytes (max_contacts %d)", (unsigned) sizeof(EsphomeMesh), MAX_CONTACTS);
+    this->mark_failed();
+    return;
+  }
+  this->mesh_ = new (mem) EsphomeMesh(this, this->radio_, this->clock_, this->rng_, this->rtc_, *this->pool_,
+                                      this->tables_);
   this->mesh_->begin_mesh();
   this->load_identity_();
 
@@ -253,13 +272,17 @@ void MeshCoreComponent::set_wifi_enabled(bool on) {
 #endif
 
 void MeshCoreComponent::reset_contacts_storage() {
-  auto *stored = new StoredContacts();
+  auto *stored = alloc_stored_contacts();
+  if (stored == nullptr) {
+    ESP_LOGE(TAG, "No memory for the contact store (%u bytes)", (unsigned) sizeof(StoredContacts));
+    return;
+  }
   memset(stored, 0, sizeof(*stored));
   stored->version = CONTACTS_VERSION;
   this->contacts_pref_.save(stored);
   global_preferences->sync();
-  delete stored;
-  this->contacts_dirty_since_ = 0;
+  heap_caps_free(stored);
+  this->contacts_dirty_ = false;
 }
 
 void MeshCoreComponent::load_identity_() {
@@ -295,7 +318,11 @@ void MeshCoreComponent::load_identity_() {
 
 void MeshCoreComponent::load_contacts_() {
   this->contacts_pref_ = global_preferences->make_preference<StoredContacts>(fnv1_hash("meshcore_contacts"), true);
-  auto *stored = new StoredContacts();
+  auto *stored = alloc_stored_contacts();
+  if (stored == nullptr) {
+    ESP_LOGE(TAG, "No memory for the contact store (%u bytes)", (unsigned) sizeof(StoredContacts));
+    return;
+  }
   if (this->contacts_pref_.load(stored) && stored->version == CONTACTS_VERSION) {
     for (uint16_t i = 0; i < stored->count && i < MAX_CONTACTS; i++) {
       const StoredContact &s = stored->contacts[i];
@@ -317,11 +344,15 @@ void MeshCoreComponent::load_contacts_() {
     }
     ESP_LOGI(TAG, "Loaded %d contact(s)", this->mesh_->getNumContacts());
   }
-  delete stored;
+  heap_caps_free(stored);
 }
 
 void MeshCoreComponent::save_contacts_() {
-  auto *stored = new StoredContacts();
+  auto *stored = alloc_stored_contacts();
+  if (stored == nullptr) {
+    ESP_LOGE(TAG, "No memory for the contact store (%u bytes)", (unsigned) sizeof(StoredContacts));
+    return;
+  }
   memset(stored, 0, sizeof(*stored));
   stored->version = CONTACTS_VERSION;
   ContactsIterator iter = this->mesh_->startContactsIterator();
@@ -342,7 +373,7 @@ void MeshCoreComponent::save_contacts_() {
   this->contacts_pref_.save(stored);
   global_preferences->sync();
   ESP_LOGD(TAG, "Saved %u contact(s)", stored->count);
-  delete stored;
+  heap_caps_free(stored);
 }
 
 void MeshCoreComponent::loop() {
@@ -385,8 +416,8 @@ void MeshCoreComponent::loop() {
     this->mesh_->companion_loop();
 
   uint32_t now = millis();
-  if (this->contacts_dirty_since_ != 0 && now - this->contacts_dirty_since_ > CONTACTS_SAVE_DELAY_MS) {
-    this->contacts_dirty_since_ = 0;
+  if (this->contacts_dirty_ && (int32_t) (now - this->contacts_save_at_) >= 0) {
+    this->contacts_dirty_ = false;
     this->save_contacts_();
   }
 
