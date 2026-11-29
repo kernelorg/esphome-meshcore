@@ -467,7 +467,11 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
       return;
     c->last_timestamp = ts;
     c->last_activity = this->getRTCClock()->getCurrentTime();
-    ESP_LOGD(TAG, "Request 0x%02x from [%s]", data[4], key_prefix(c->id.pub_key).c_str());
+    static const char *const REQ_NAMES[] = {"?", "status", "keep-alive", "telemetry", "?", "access list",
+                                            "neighbours", "owner info"};
+    ESP_LOGI(TAG, "%s request from [%s] (%s), %d-byte reply %s", data[4] < 8 ? REQ_NAMES[data[4]] : "?",
+             key_prefix(c->id.pub_key).c_str(), c->is_admin() ? "admin" : "guest", reply_len,
+             packet->isRouteFlood() ? "with path (flood)" : (c->out_path_len != OUT_PATH_UNKNOWN ? "direct" : "flood"));
     this->server_reply_(c, secret, packet, this->reply_, reply_len, PAYLOAD_TYPE_RESPONSE, RESPONSE_DELAY_MS);
   } else if (type == PAYLOAD_TYPE_TXT_MSG && c->is_admin()) {  // admin CLI
     uint8_t flags = data[4] >> 2;
