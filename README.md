@@ -1,102 +1,132 @@
 # esphome-meshcore
 
 ESPHome external component that runs a [MeshCore](https://github.com/meshcore-dev/MeshCore) node on an
-ESP32 with an SX126x radio, using ESPHome's own `sx126x` component and the **esp-idf** framework
-(Ethernet, MQTT, Home Assistant API and the rest of ESPHome work as usual).
+ESP32 with an SX126x radio. It uses ESPHome's own `sx126x` component and the **esp-idf** framework, so
+Ethernet, Wi-Fi, the Home Assistant API, OTA, MQTT and the rest of ESPHome work as usual.
 
 The MeshCore stack is upstream code: `libs/MeshCore/src` holds the MeshCore core and chat helpers
-unmodified (version in `libs/MeshCore/UPSTREAM`), and `libs/MeshCore/compat` implements the
-Arduino and Crypto calls they make on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS).
+unmodified (version in `libs/MeshCore/UPSTREAM`), and `libs/MeshCore/compat` implements the Arduino
+and Crypto calls they make on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS).
 
 ## Features
 
-- Adverts with name, type (chat client or repeater) and optional position; periodic flood adverts.
-- Contacts learned from adverts, kept across reboots (NVS).
-- Direct messages to and from contacts, with ACKs and path learning.
-- Group channels: `Public`, `#hashtag` channels and private channels with your own key.
-- `repeater` role: forwards flood and direct traffic like a MeshCore repeater; with `admin_password` /
-  `guest_password`, other nodes can log in for status, telemetry and neighbours, and admins get a remote CLI.
-- `on_message` trigger and `meshcore.send_message` / `meshcore.send_advert` actions.
-- MeshCore app connection (companion protocol) over TCP: contacts, direct and channel messages,
-  repeater and room-server login, status, telemetry, trace and path discovery.
+- Chat node: adverts (name, type, position), contacts learned from adverts and kept in NVS, direct
+  messages with ACKs and path learning, group channels (`Public`, `#hashtag`, private keys).
+- Repeater: forwards flood and direct traffic; guest and admin logins over the air with status,
+  telemetry, neighbours and a remote admin CLI.
+- MeshCore app connection (companion protocol) over **TCP** and **Bluetooth LE**.
+- ESPHome automations: `on_message` trigger, `meshcore.send_message` and `meshcore.send_advert` actions.
+- Battery voltage from any ESPHome sensor; Wi-Fi switchable from the app.
 
-## Radio settings
+## Examples
 
-MeshCore nodes only hear each other with the same LoRa settings. The EU/UK narrow preset:
+| File | Hardware | Use |
+|---|---|---|
+| [`examples/repeater-esp32-poe2.yaml`](examples/repeater-esp32-poe2.yaml) | Olimex ESP32-POE2 + Seeed Wio-SX1262, Ethernet/PoE | rooftop repeater with logins, app over TCP, Home Assistant entities |
+| [`examples/client-esp32-ble.yaml`](examples/client-esp32-ble.yaml) | Waveshare ESP32 One + Seeed Wio-SX1262, battery | portable client for the phone app over Bluetooth, battery sensor, Wi-Fi on demand for OTA |
 
-```yaml
-sx126x:
-  id: lora_radio
-  hw_version: sx1262
-  modulation: LORA
-  frequency: 869618000
-  bandwidth: 62_5kHz
-  spreading_factor: 8
-  coding_rate: CR_4_5
-  preamble_size: 16
-  sync_value: [0x14, 0x24]   # MeshCore's private sync word 0x12
-  crc_enable: true
-  rx_start: true
-  # plus the pins, TCXO and RF switch of your board
-```
-
-A radio runs either MeshCore or Meshtastic: the two use different frequencies, bandwidths and sync words.
-
-## Configuration
+## Getting started
 
 ```yaml
+esp32:
+  framework:
+    type: esp-idf
+
 external_components:
-  - source: github://kernelorg/esphome-meshcore@main
+  - source: github://kernelorg/esphome-meshcore@v1
     components: [meshcore]
 
 time:
   - platform: sntp            # recommended: adverts and messages carry UNIX timestamps
 
+sx126x:
+  id: lora_radio
+  # pins, TCXO and RF switch of your board, plus the radio settings below
+
 meshcore:
   id: mc
   radio: lora_radio
   name: "My Node"
-  channels:
-    - name: Public
 ```
+
+### Radio settings
+
+MeshCore nodes only hear each other with the same LoRa settings. The EU/UK narrow preset:
+
+```yaml
+sx126x:
+  modulation: LORA
+  frequency: 869618000
+  bandwidth: 62_5kHz
+  spreading_factor: 8
+  coding_rate: CR_4_5         # upstream default; use your local mesh's value (many use CR_4_8)
+  preamble_size: 16
+  sync_value: [0x14, 0x24]    # MeshCore's private sync word 0x12
+  crc_enable: true
+  rx_start: true
+```
+
+The build warns when `sync_value` is not MeshCore's. A radio runs either MeshCore or Meshtastic: the
+two use different frequencies, bandwidths and sync words.
+
+## Configuration
 
 | Option | Default | Description |
 |---|---|---|
 | `radio` | required | id of the `sx126x` component |
 | `name` | required | node name in adverts and as the sender of channel messages (max 31 bytes) |
-| `role` | `client` | `client` or `repeater` (forwards other nodes' packets, advertises as a repeater) |
-| `latitude`, `longitude` | — | position included in adverts |
+| `role` | `client` | `client`, or `repeater`: forwards other nodes' packets and advertises as a repeater |
+| `latitude`, `longitude` | — | position in adverts |
 | `private_key` | generated | hex Ed25519 private key, 64 bytes (or 96: private + public). Without it a key is generated on first boot and kept in NVS |
-| `advert_interval` | `12h` | how often a flood advert is sent; `never` to send only the one after boot |
+| `advert_interval` | `12h` | how often a flood advert is sent; `never` sends only the one after boot |
 | `airtime_factor` | `1.0` | MeshCore's TX airtime budget factor |
-| `max_contacts` | `100` | size of the contact table (4–500); ~185 bytes of RAM each (PSRAM when present) and 147 bytes of NVS. Changing it clears the saved contacts |
-| `channels` | `Public` | up to 8 channels, see below |
-| `admin_password` | — | `repeater` role: password for admin logins over the air (status, telemetry, neighbours, access list, remote CLI) |
-| `guest_password` | — | `repeater` role: password for guest logins (status, telemetry, neighbours); `""` lets anyone log in as guest |
-| `tcp_port` | — | TCP port for the MeshCore app (companion protocol, usually `5000`); needs `wifi:` or `ethernet:` |
-| `battery_voltage` | — | id of a `sensor` with the battery voltage in V; reported to the app (battery, stats, own telemetry) |
-| `external_power` | `false` | node without a battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as an empty battery. MeshCore has no "mains powered" flag; a 🔌 in the name is the usual hint |
+| `max_contacts` | `100` | contact table size (4–500); ~185 bytes of RAM each (PSRAM when present) and 147 bytes of NVS. Changing it clears the saved contacts |
+| `channels` | `Public` | up to 8 channels, see [Channels](#channels) |
+| `tcp_port` | — | MeshCore app over TCP (usually `5000`); needs `wifi:` or `ethernet:` |
 | `ble` | — | MeshCore app over Bluetooth LE: `pin` (default `123456`), `name` (default `MeshCore-<name>`) |
-| `on_message` | — | automation run for every received text message |
+| `admin_password` | — | `repeater` role: admin logins (max 15 characters) |
+| `guest_password` | — | `repeater` role: guest logins; `""` lets anyone log in as guest |
+| `battery_voltage` | — | id of a `sensor` with the battery voltage in V, reported to apps and in repeater status |
+| `external_power` | `false` | no battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty |
+| `on_message` | — | automation for every received text message, see [Automations](#automations) |
 
-### MeshCore app over TCP
+### Channels
+
+```yaml
+meshcore:
+  channels:
+    - name: Public                      # MeshCore public channel, built-in key
+    - name: "#test"                     # hashtag channel: key derived from the name
+    - name: Family                      # private channel
+      key: !secret meshcore_family_key  # 16 or 32 bytes, base64 or hex
+```
+
+A hashtag channel's key is derived from its exact name (`#tarnow` and `#tarnów` are different
+channels). For a private channel, generate a key with `openssl rand -base64 16` and enter the same
+name and key in the app on every device. The channel number used by the app and by Home Assistant
+is the position in this list, starting from 0.
+
+### Clock
+
+Adverts and messages carry UNIX timestamps, and nodes ignore an advert that is not newer than the
+last one they saw from the same sender. With a `time:` component (SNTP, Home Assistant, GPS) the node
+uses the system clock. Without one it counts from the firmware build time, moved forward when the mesh
+or the app supplies a later time, as MeshCore does on boards without an RTC; after a reboot its adverts
+may then be ignored until that clock passes the last one peers saw.
+
+## MeshCore app
+
+### Over TCP
 
 ```yaml
 meshcore:
   tcp_port: 5000
 ```
 
-In the MeshCore app choose a TCP/IP connection and enter the node's IP address and port 5000.
-One app at a time: a new connection replaces the current one. The app's CLI commands for status
-work (`ver`, `board`, `get wifi.status`, `get wifi.ssid`, `get wifi.ip`, `get wifi.rssi`, `get radio`,
-`get bat`, `uptime`); `set wifi.*` and similar are refused, as these come from YAML. Messages received while no app is
-connected are kept (up to 32) and delivered when it connects.
+In the app, choose a TCP/IP connection with the node's IP address and port 5000. The Home Assistant
+MeshCore integration connects the same way.
 
-The radio, the identity and the node's type come from YAML. When the app changes the name,
-position, channels or contact settings, they apply until the next reboot; radio and TX power
-changes are refused unless they match the `sx126x` settings.
-
-### MeshCore app over Bluetooth
+### Over Bluetooth LE
 
 ```yaml
 meshcore:
@@ -104,50 +134,81 @@ meshcore:
     pin: 123456
 ```
 
-The node advertises as `MeshCore-<name>`; pair it from the app with the PIN. It uses its own NimBLE
-stack, so it cannot be combined with the `esp32_ble*` components; Wi-Fi and BLE work together.
-With both `ble` and `tcp_port`, replies go to the app that sent the last command.
+The node advertises as `MeshCore-<name>`; pair it from the app and enter the PIN. It keeps one BLE
+connection at a time. The component uses its own NimBLE stack, so it cannot be combined with the
+`esp32_ble*` components; Wi-Fi and BLE work together.
 
-With `wifi:`, the app can switch Wi-Fi with the CLI command `set wifi.enabled 0` / `1`; the choice
-is kept across reboots. Useful for a portable node: Wi-Fi off saves power and frees ADC2 pins
-(an ESP32 cannot read ADC2 while Wi-Fi runs), Wi-Fi on for OTA.
+### Behaviour
 
-### Repeater logins
+- One app at a time; with both TCP and BLE, replies go to the app that sent the last command.
+- Messages received while no app is connected are kept (up to 32, oldest channel message dropped
+  first) and delivered when an app connects.
+- The radio, the identity and the node type come from YAML. Name, position, channels and contact
+  settings changed in the app apply until the next reboot; radio and TX power changes are refused
+  unless they match the `sx126x` settings.
+- App CLI commands: `ver`, `board`, `get name`, `get radio`, `get tx`, `get bat`, `uptime`,
+  `get wifi.status|ssid|ip|rssi|enabled`, `set wifi.enabled 0|1`, `reboot`.
+
+### Wi-Fi from the app
+
+With `wifi:`, `set wifi.enabled 0` turns Wi-Fi off and `set wifi.enabled 1` turns it on again,
+immediately and across reboots. For a portable node: Wi-Fi off saves power and lets the ESP32 read
+ADC2 pins (they cannot be read while Wi-Fi runs); Wi-Fi on for OTA updates. An app without a CLI
+console can send the command from a computer over BLE or TCP with the
+[meshcore Python package](https://github.com/fdlamotte/meshcore_py).
+
+### Battery
+
+```yaml
+sensor:
+  - platform: adc
+    id: battery
+    pin: GPIO34
+    attenuation: 12db
+    filters:
+      - multiply: 2.0          # divider 1:2
+
+meshcore:
+  battery_voltage: battery
+```
+
+The last valid reading is reported to the app (battery and stats), in repeater status and in
+telemetry. Nodes without a battery set `external_power: true`; MeshCore has no "mains powered" flag,
+and a 🔌 in the node name is the usual hint for other users.
+
+## Repeater
 
 ```yaml
 meshcore:
   role: repeater
   admin_password: !secret meshcore_admin_password
-  guest_password: ""        # open guest access; omit to allow admins only
+  guest_password: ""          # open guest access; omit for admins only
 ```
 
-As MeshCore's `simple_repeater`, a node logs in with one of the passwords and then gets:
+The node forwards flood and direct traffic and advertises as a repeater. Other nodes log in with one
+of the passwords, as with MeshCore's `simple_repeater`:
 
 - guests and admins: status (uptime, battery, queue, packet counts, airtime, last SNR/RSSI),
-  telemetry (battery voltage), directly heard repeaters (neighbours), owner info;
+  telemetry (battery voltage), neighbours (repeaters heard directly, zero hop), owner info;
 - admins: the access list and a remote CLI: `ver`, `clock`, `time <epoch>`, `advert`, `reboot`,
   `neighbors`, `get name|radio|freq|tx|af|repeat|lat|lon|advert.interval|role`. Settings (`set ...`)
   stay in YAML.
 
-Up to 16 logged-in clients are kept in RAM; after a reboot clients log in again.
-Without either password the node forwards traffic but ignores logins.
+Up to 16 logged-in clients are kept in RAM; after a reboot clients log in again, and the neighbour
+list starts empty. Without either password the node forwards traffic but ignores logins.
 
-### Channels
+A repeater is also a chat node for its own app (TCP/BLE). Apps show direct messages from a repeater
+contact in its status screen rather than in a chat, so to reach phones from a repeater use a channel.
 
-```yaml
-  channels:
-    - name: Public                      # MeshCore public channel (built-in key)
-    - name: "#poland"                   # hashtag channel: key derived from the name
-    - name: Family
-      key: "base64-or-hex 16/32 bytes"  # private channel
-```
+## Automations
 
 ### on_message
 
-Variables: `sender` (contact name, or the sender name in a channel message), `channel`
-(channel name, empty for a direct message) and `text`.
+Variables: `sender` (contact name, or the sender name in a channel message), `channel` (channel name,
+empty for a direct message) and `text`.
 
 ```yaml
+meshcore:
   on_message:
     - if:
         condition:
@@ -162,7 +223,7 @@ Variables: `sender` (contact name, or the sender name in a channel message), `ch
 
 ```yaml
 - meshcore.send_message:
-    channel: Public          # by channel name; omitted = first channel
+    channel: Public          # by channel name; omitted = the first channel
     text: "Hello mesh"
 
 - meshcore.send_message:
@@ -170,21 +231,41 @@ Variables: `sender` (contact name, or the sender name in a channel message), `ch
     text: "Hi"
 
 - meshcore.send_advert:
-    flood: true              # false = zero hop (neighbours only)
+    flood: true              # false = zero hop (direct neighbours only)
 ```
 
-## Clock
+### Home Assistant
 
-Adverts and messages carry UNIX timestamps, and nodes ignore an advert that is not newer than the
-last one they saw from the same sender. With a `time:` component (SNTP, Home Assistant, GPS) the
-node uses the system clock. Without one it counts from the firmware build time, moved forward when
-the mesh supplies a later time, as MeshCore does on boards without an RTC; after a reboot its adverts
-may then be ignored until that clock passes the last one peers saw.
+With `tcp_port`, the [MeshCore integration](https://github.com/meshcore-dev/meshcore-ha) connects to
+the node: it fires `meshcore_message` for every received message and offers `meshcore.send_message`
+and `meshcore.send_channel_message`. For commands, accept direct messages only and check
+`pubkey_prefix`: direct messages are authenticated by the sender's key, while the sender name in a
+channel message is plain text.
 
-## Example
+```yaml
+automation:
+  - alias: "MeshCore: status on request"
+    triggers:
+      - trigger: event
+        event_type: meshcore_message
+        event_data:
+          message_type: direct
+          pubkey_prefix: a1b2c3d4e5f6      # the phone's node
+    conditions: "{{ trigger.event.data.message | lower | trim == 'status' }}"
+    actions:
+      - action: meshcore.send_channel_message
+        data:
+          channel_idx: 2                   # private channel "Family"
+          message: "Home: {{ states('sensor.outdoor_temperature') }} °C"
+```
 
-[`meshcore-example.yaml`](meshcore-example.yaml): Olimex ESP32-POE2 (Ethernet) with a Seeed Wio-SX1262,
-a Home Assistant text entity to send to `Public`, a text sensor with the last message and an advert button.
+## Limitations
+
+- No channel activity detection before transmitting (the ESPHome `sx126x` component has no CAD); a
+  transmission blocks the ESPHome loop for its airtime (about 1 s at SF8 / 62.5 kHz).
+- Floods are sent without a region scope; region settings from the app are accepted but not applied.
+- No room server role, no anonymous region/owner/clock queries, no private key import or export from
+  the app.
 
 ## Updating MeshCore
 
@@ -197,5 +278,5 @@ records it in `libs/MeshCore/UPSTREAM`.
 
 ## License
 
-MIT. MeshCore is MIT licensed (`libs/MeshCore/LICENSE-MeshCore.txt`); the bundled orlp/ed25519
-is zlib licensed (`libs/MeshCore/ed25519/license.txt`).
+MIT. MeshCore is MIT licensed (`libs/MeshCore/LICENSE-MeshCore.txt`); the bundled orlp/ed25519 is zlib
+licensed (`libs/MeshCore/ed25519/license.txt`).

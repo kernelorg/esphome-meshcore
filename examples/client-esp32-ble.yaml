@@ -1,0 +1,126 @@
+# Portable MeshCore client for the phone app: Waveshare ESP32 One (ESP32 + PSRAM) + Seeed Wio-SX1262
+#
+# - MeshCore app over Bluetooth LE (PIN) or, with Wi-Fi on, over TCP port 5000
+# - battery voltage reported to the app
+# - Wi-Fi is switched from the app CLI: "set wifi.enabled 0" (Bluetooth only, saves power and lets the
+#   ESP32 read the ADC2 battery pin) or "set wifi.enabled 1" (OTA updates, TCP); kept across reboots
+# - echoes direct messages back, handy for range tests
+#
+# secrets.yaml: wifi_ssid, wifi_password
+
+esphome:
+  name: meshcore-client
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+psram:
+
+logger:
+  level: INFO
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+
+# SNTP while Wi-Fi is on; without it the node keeps its own clock (see the README)
+time:
+  - platform: sntp
+
+external_components:
+  - source: github://kernelorg/esphome-meshcore@v1
+    components: [meshcore]
+
+# ---------------------------------------------------------------------------
+# LoRa: Wio-SX1262 on the 40-pin header
+# ---------------------------------------------------------------------------
+spi:
+  clk_pin: GPIO14              # header 23
+  mosi_pin: GPIO13             # header 19
+  miso_pin: GPIO34             # header 29 (input only)
+
+sx126x:
+  id: lora_radio
+  hw_version: sx1262
+  modulation: LORA
+  rf_switch: true              # DIO2 drives the TX side of the antenna switch
+  tcxo_voltage: 1_8V
+  tcxo_delay: 5ms
+  cs_pin: GPIO27               # header 7
+  rst_pin: GPIO25              # header 40
+  busy_pin: GPIO39             # header 16 (input only)
+  dio1_pin: GPIO35             # header 31 (input only)
+  pa_power: 22
+  frequency: 869618000
+  bandwidth: 62_5kHz
+  spreading_factor: 8
+  coding_rate: CR_4_8
+  preamble_size: 16
+  sync_value: [0x14, 0x24]
+  crc_enable: true
+  rx_start: true
+
+output:
+  - platform: gpio
+    id: rf_sw_out
+    pin: GPIO4                 # Wio-SX1262 RF_SW (RX path), header 18
+  - platform: gpio
+    id: led_out
+    pin:
+      number: GPIO21           # board LED, active low
+      inverted: true
+
+switch:
+  - platform: output
+    id: rf_sw
+    output: rf_sw_out
+    restore_mode: ALWAYS_ON
+    internal: true
+
+# Battery: VBAT -> 1M -> IO2 -> 1M -> GND (+100 nF to GND), half the cell voltage at IO2.
+# IO2 is ADC2: it reads only while Wi-Fi is off; the app keeps showing the last valid value.
+sensor:
+  - platform: adc
+    id: battery
+    name: "Battery"
+    pin: GPIO2
+    attenuation: 12db
+    update_interval: 30s
+    filters:
+      - multiply: 2.0
+      - lambda: 'return x < 2.5f ? NAN : x;'   # ADC2 next to a running Wi-Fi can return garbage
+
+# ---------------------------------------------------------------------------
+# MeshCore
+# ---------------------------------------------------------------------------
+meshcore:
+  id: mc
+  radio: lora_radio
+  name: "My Client"
+  role: client
+  advert_interval: 1h
+  max_contacts: 300            # in PSRAM
+  battery_voltage: battery
+  tcp_port: 5000               # while Wi-Fi is on
+  ble:
+    pin: 123456                # advertised as "MeshCore-My Client"
+  channels:
+    - name: Public
+    - name: "#test"
+  on_message:
+    - output.turn_on: led_out
+    - delay: 200ms
+    - output.turn_off: led_out
+    - if:
+        condition:
+          lambda: return channel.empty();
+        then:
+          - meshcore.send_message:
+              to: !lambda return sender;
+              text: !lambda 'return "echo: " + text;'

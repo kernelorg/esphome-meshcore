@@ -1,0 +1,173 @@
+# MeshCore repeater with Home Assistant: Olimex ESP32-POE2 (Ethernet + PoE, esp-idf) + Seeed Wio-SX1262
+#
+# - forwards other nodes' traffic and advertises as a repeater
+# - guest and admin logins over the air (status, telemetry, neighbours, remote CLI)
+# - MeshCore app over TCP (port 5000), e.g. the Home Assistant MeshCore integration
+# - Home Assistant entities: last message / sender / channel, a send box, an advert button
+#
+# secrets.yaml: api_key, meshcore_admin_password, meshcore_family_key
+
+esphome:
+  name: meshcore-repeater
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+psram:
+
+logger:
+  level: DEBUG
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+
+ethernet:
+  type: LAN8720
+  mdc_pin: GPIO23
+  mdio_pin: GPIO18
+  clk:
+    mode: CLK_OUT
+    pin: GPIO0
+  phy_addr: 0
+  power_pin:
+    number: GPIO12
+    ignore_strapping_warning: true
+
+# adverts and messages carry UNIX timestamps
+time:
+  - platform: sntp
+
+external_components:
+  - source: github://kernelorg/esphome-meshcore@v1
+    components: [meshcore]
+
+# ---------------------------------------------------------------------------
+# LoRa: Wio-SX1262 on the ESP32-POE2 EXT1 header
+# ---------------------------------------------------------------------------
+spi:
+  clk_pin: GPIO14              # EXT1-26
+  mosi_pin: GPIO13             # EXT1-25
+  miso_pin: GPIO35             # EXT1-14 (input only; BAT_SENS_E1 jumper open)
+
+# MeshCore EU/UK narrow: 869.618 MHz, 62.5 kHz, SF8, preamble 16, private sync word 0x12.
+# Use the coding rate of your local mesh (upstream default 4/5, many Polish repeaters 4/8).
+sx126x:
+  id: lora_radio
+  hw_version: sx1262
+  modulation: LORA
+  rf_switch: true              # DIO2 drives the TX side of the antenna switch
+  tcxo_voltage: 1_8V
+  tcxo_delay: 5ms
+  cs_pin: GPIO5                # EXT1-21
+  rst_pin: GPIO4               # EXT1-19
+  busy_pin: GPIO32             # EXT1-20
+  dio1_pin: GPIO33             # EXT1-18
+  pa_power: 22
+  frequency: 869618000
+  bandwidth: 62_5kHz
+  spreading_factor: 8
+  coding_rate: CR_4_8
+  preamble_size: 16
+  sync_value: [0x14, 0x24]
+  crc_enable: true
+  rx_start: true
+
+# Wio-SX1262 RF_SW: HIGH enables the RX path
+output:
+  - platform: gpio
+    id: rf_sw_out
+    pin:
+      number: GPIO15           # EXT1-24
+      ignore_strapping_warning: true
+
+switch:
+  - platform: output
+    id: rf_sw
+    output: rf_sw_out
+    restore_mode: ALWAYS_ON
+    internal: true
+
+# ---------------------------------------------------------------------------
+# MeshCore
+# ---------------------------------------------------------------------------
+meshcore:
+  id: mc
+  radio: lora_radio
+  name: "My Repeater🔌"
+  role: repeater
+  latitude: 50.06              # rounded position for the map
+  longitude: 19.94
+  advert_interval: 12h
+  max_contacts: 300            # in PSRAM
+  external_power: true         # PoE, no battery: report 100% instead of an empty battery
+  admin_password: !secret meshcore_admin_password
+  guest_password: ""           # anyone may log in as guest; remove for admins only
+  tcp_port: 5000
+  channels:
+    - name: Public
+    - name: "#test"
+    - name: Family             # private channel: notifications between Home Assistant and phones
+      key: !secret meshcore_family_key
+  on_message:
+    - lambda: |-
+        id(mesh_last_message).publish_state(text);
+        id(mesh_last_sender).publish_state(sender);
+        id(mesh_last_channel).publish_state(channel.empty() ? std::string("direct") : channel);
+
+# ---------------------------------------------------------------------------
+# Home Assistant
+# ---------------------------------------------------------------------------
+text_sensor:
+  - platform: template
+    id: mesh_last_message
+    name: "Mesh last message"
+  - platform: template
+    id: mesh_last_sender
+    name: "Mesh last sender"
+  - platform: template
+    id: mesh_last_channel
+    name: "Mesh last channel"
+
+select:
+  - platform: template
+    id: mesh_destination
+    name: "Mesh destination"
+    optimistic: true
+    restore_value: true
+    options:
+      - "Public"
+      - "#test"
+      - "Family"
+
+text:
+  - platform: template
+    name: "Mesh send"
+    mode: text
+    optimistic: true
+    # "@Name text" goes to a contact (name prefix or hex key prefix), anything else to the selected channel
+    set_action:
+      - if:
+          condition:
+            lambda: 'return x.size() > 1 && x[0] == ''@'' && x.find('' '') != std::string::npos;'
+          then:
+            - meshcore.send_message:
+                to: !lambda 'return x.substr(1, x.find('' '') - 1);'
+                text: !lambda 'return x.substr(x.find('' '') + 1);'
+          else:
+            - meshcore.send_message:
+                channel: !lambda 'return id(mesh_destination).current_option();'
+                text: !lambda 'return x;'
+
+button:
+  - platform: template
+    name: "Mesh send advert"
+    on_press:
+      - meshcore.send_advert:
+          flood: true
