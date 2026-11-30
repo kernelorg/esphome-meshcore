@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix: with radio settings saved from the app (e.g. client repeat), the radio failed at boot
+  ("Unsupported chip version"): they were applied before `sx126x` had set up SPI.
+
 ## v6 — 2026-11-30
 
 - `telemetry_sensors`: ESPHome sensors in the node's telemetry (Cayenne LPP channels from 2, as

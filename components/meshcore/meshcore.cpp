@@ -673,8 +673,11 @@ bool MeshCoreComponent::apply_radio_(uint32_t freq_hz, uint32_t bw_hz, uint8_t s
     this->sx126x_->set_bandwidth(static_cast<sx126x::SX126xBw>(sx126x::SX126X_BW_7810 + bw_idx));
     this->sx126x_->set_spreading_factor(sf);
     this->sx126x_->set_coding_rate(cr - 4);  // LORA_CR_4_5 = 1
-    this->sx126x_->configure();
-    this->radio_.after_configure();
+    // At boot sx126x is not set up yet (no SPI): its own setup applies these settings
+    if (this->sx126x_->is_ready()) {
+      this->sx126x_->configure();
+      this->radio_.after_configure();
+    }
   }
   this->freq_hz_ = freq_hz;
   this->radio_.set_lora_params(sf, LORA_BW_HZ[bw_idx], cr, this->radio_.preamble());
