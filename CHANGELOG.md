@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v6.1 — 2026-11-30
 
 - Fix: with radio settings saved from the app (e.g. client repeat), the radio failed at boot
   ("Unsupported chip version"): they were applied before `sx126x` had set up SPI.
