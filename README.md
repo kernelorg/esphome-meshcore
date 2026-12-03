@@ -12,7 +12,7 @@ and Crypto calls they make on ESP-IDF (`esp_timer`, FreeRTOS, mbedTLS).
 
 - Chat node: adverts (name, type, position), contacts learned from adverts and kept in NVS, direct
   messages with ACKs and path learning, group channels (`Public`, `#hashtag`, private keys).
-- Repeater: forwards flood and direct traffic; guest and admin logins over the air with status,
+- Repeater: forwards flood and direct traffic; guest, read-only and admin logins over the air with status,
   telemetry, neighbours and a remote admin CLI.
 - MeshCore app connection (companion protocol) over **TCP** and **Bluetooth LE**.
 - ESPHome automations: `on_message` trigger, `meshcore.send_message` and `meshcore.send_advert` actions.
@@ -87,6 +87,7 @@ two use different frequencies, bandwidths and sync words.
 | `ble` | — | MeshCore app over Bluetooth LE: `pin` (default `123456`), `name` (default `MeshCore-<name>`) |
 | `admin_password` | — | `repeater` role: admin logins (max 15 characters) |
 | `guest_password` | — | `repeater` role: guest logins; `""` lets anyone log in as guest |
+| `readonly_password` | — | `repeater` role: read-only logins (upstream `ro.password`): as guest, plus the `telemetry_sensors`; the three passwords must differ |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V, reported to apps and in repeater status |
 | `external_power` | `false` | no battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty |
 | `private_key_export` | `false` | the app may read the node's private key (upstream `ENABLE_PRIVATE_KEY_EXPORT`); needed for MQTT auth tokens, see [MQTT upload](#mqtt-upload-letsmesh) |
@@ -347,7 +348,7 @@ who can reach it can then read the key and act as this node; keep the port on a 
 ## Updating MeshCore
 
 ```sh
-tools/update-upstream.sh companion-v1.18.0   # any MeshCore tag or branch
+tools/update-upstream.sh companion-v1.19.0   # any MeshCore tag or branch
 ```
 
 The script replaces `libs/MeshCore/src` and `libs/MeshCore/ed25519` with that version's files and

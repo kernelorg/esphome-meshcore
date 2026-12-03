@@ -8,6 +8,7 @@
 
 #include <helpers/AdvertDataHelpers.h>
 #include <helpers/TxtDataHelpers.h>
+#include <helpers/UTF8Helpers.h>
 
 #include <algorithm>
 #include <ctime>
@@ -18,13 +19,15 @@ namespace meshcore {
 static const char *const TAG = "meshcore.repeater";
 
 static constexpr uint8_t PERM_ACL_GUEST = 0;
+static constexpr uint8_t PERM_ACL_READ_ONLY = 1;
+static constexpr uint8_t PERM_ACL_ROLE_MASK = 3;
 static constexpr uint8_t PERM_ACL_ADMIN = 3;
 static constexpr uint8_t PERM_FREE = 0xFF;
 static constexpr uint8_t FIRMWARE_VER_LEVEL = 2;
 static constexpr uint32_t RESPONSE_DELAY_MS = 300;
 static constexpr uint32_t ACK_DELAY_MS = 200;
 static constexpr uint32_t CLI_REPLY_DELAY_MS = 600;
-static constexpr const char *FIRMWARE_VERSION = "v1.18.0-esphome";
+static constexpr const char *FIRMWARE_VERSION = "v1.19.0-esphome";
 #ifdef MESHCORE_BUILD_DATE
 static constexpr const char *FIRMWARE_BUILD_DATE = MESHCORE_BUILD_DATE;
 #else
@@ -42,6 +45,8 @@ enum : uint8_t {
   REQ_GET_ACCESS_LIST = 0x05,
   REQ_GET_NEIGHBOURS = 0x06,
   REQ_GET_OWNER_INFO = 0x07,
+  REQ_SUBSCRIBE = 0x08,
+  REQ_UNSUBSCRIBE = 0x09,
 };
 
 // reply to REQ_GET_STATUS, as upstream's RepeaterStats
@@ -71,7 +76,19 @@ static std::string key_prefix(const uint8_t *key) {
 
 bool EsphomeMesh::server_enabled_() const {
   return this->parent_->role() == ROLE_REPEATER &&
-         (!this->parent_->admin_password().empty() || this->parent_->guest_enabled());
+         (!this->parent_->admin_password().empty() || this->parent_->guest_enabled() ||
+          !this->parent_->readonly_password().empty());
+}
+
+static const char *role_name_(uint8_t perms) {
+  switch (perms & PERM_ACL_ROLE_MASK) {
+    case PERM_ACL_ADMIN:
+      return "admin";
+    case PERM_ACL_READ_ONLY:
+      return "read-only";
+    default:
+      return "guest";
+  }
 }
 
 EsphomeMesh::AclClient *EsphomeMesh::acl_find_(const uint8_t *pub_key) {
@@ -82,23 +99,33 @@ EsphomeMesh::AclClient *EsphomeMesh::acl_find_(const uint8_t *pub_key) {
   return nullptr;
 }
 
-// a free slot, else the least recently active client
-EsphomeMesh::AclClient *EsphomeMesh::acl_put_(const mesh::Identity &id) {
+// a free slot, else (as upstream ClientACL) the least recently active guest / read-only login, else for an
+// admin login the least recently active non-admin; admins are never evicted. nullptr if nothing fits.
+EsphomeMesh::AclClient *EsphomeMesh::acl_put_(const mesh::Identity &id, bool shared_login) {
   AclClient *c = this->acl_find_(id.pub_key);
   if (c != nullptr)
     return c;
-  c = &this->acl_[0];
+  AclClient *oldest = nullptr, *oldest_shared = nullptr;
   for (auto &e : this->acl_) {
     if (e.permissions == PERM_FREE) {
       c = &e;
       break;
     }
-    if (e.last_activity < c->last_activity)
-      c = &e;
+    if (e.is_admin())
+      continue;
+    if (e.shared_login && (oldest_shared == nullptr || e.last_activity < oldest_shared->last_activity))
+      oldest_shared = &e;
+    if (oldest == nullptr || e.last_activity < oldest->last_activity)
+      oldest = &e;
   }
+  if (c == nullptr)
+    c = oldest_shared != nullptr ? oldest_shared : (shared_login ? nullptr : oldest);
+  if (c == nullptr)
+    return nullptr;
   memset(c, 0, sizeof(*c));
   c->id = id;
   c->permissions = PERM_ACL_GUEST;
+  c->shared_login = shared_login;
   c->out_path_len = OUT_PATH_UNKNOWN;
   return c;
 }
@@ -256,21 +283,31 @@ uint8_t EsphomeMesh::handle_login_(const mesh::Identity &sender, const uint8_t *
     uint8_t perms;
     if (!p->admin_password().empty() && p->admin_password() == password) {
       perms = PERM_ACL_ADMIN;
+    } else if (!p->readonly_password().empty() && p->readonly_password() == password) {
+      perms = PERM_ACL_READ_ONLY;
     } else if (p->guest_enabled() && p->guest_password() == password) {
       perms = PERM_ACL_GUEST;
     } else {
       ESP_LOGW(TAG, "Login from [%s] refused: wrong password", key_prefix(sender.pub_key).c_str());
       return 0;
     }
-    client = this->acl_put_(sender);
+    bool shared = perms != PERM_ACL_ADMIN;
+    client = this->acl_put_(sender, shared);
+    if (client == nullptr) {
+      ESP_LOGW(TAG, "Login from [%s] refused: access list full of admins", key_prefix(sender.pub_key).c_str());
+      return 0;
+    }
     if (ts <= client->last_timestamp) {
       ESP_LOGW(TAG, "Login from [%s] refused: replayed", key_prefix(sender.pub_key).c_str());
       return 0;
     }
     client->last_timestamp = ts;
-    client->permissions = perms;
+    if (!shared || client->shared_login) {  // a shared password does not change an admin's entry
+      client->permissions = perms;
+      client->shared_login = shared;
+    }
     memcpy(client->shared_secret, secret, PUB_KEY_SIZE);
-    ESP_LOGI(TAG, "Login from [%s] as %s", key_prefix(sender.pub_key).c_str(), perms == PERM_ACL_ADMIN ? "admin" : "guest");
+    ESP_LOGI(TAG, "Login from [%s] as %s", key_prefix(sender.pub_key).c_str(), role_name_(client->permissions));
   }
   client->last_activity = this->getRTCClock()->getCurrentTime();
   if (is_flood)
@@ -364,10 +401,10 @@ int EsphomeMesh::handle_request_(AclClient *client, uint32_t ts, const uint8_t *
       return 4 + sizeof(st);
     }
     case REQ_GET_TELEMETRY: {
-      // Cayenne LPP as simple_repeater: guests get the base telemetry (battery), admins also the sensors
-      // (unless their inverse mask leaves them out)
+      // Cayenne LPP as simple_repeater: guests get the base telemetry (battery), read-only and admin logins
+      // also the sensors (unless their inverse mask leaves them out)
       uint8_t mask = len >= 2 ? ~payload[1] : 0xFF;
-      bool env = client->is_admin() && (mask & 0x04);
+      bool env = (client->permissions & PERM_ACL_ROLE_MASK) != PERM_ACL_GUEST && (mask & 0x04);
       return 4 + p->build_telemetry(&this->reply_[4], std::min<size_t>(128, sizeof(this->reply_) - 4), false, env);
     }
     case REQ_GET_ACCESS_LIST: {
@@ -438,6 +475,19 @@ int EsphomeMesh::handle_request_(AclClient *client, uint32_t ts, const uint8_t *
                        p->node_name().c_str());
       return 4 + std::min<int>(n, sizeof(this->reply_) - 5);
     }
+    case REQ_SUBSCRIBE:
+      // telemetry pushes: upstream sends them scoped to a region; without regions here this is the
+      // upstream answer for a repeater without a default region (expiry 0: refused)
+      if ((client->permissions & PERM_ACL_ROLE_MASK) < PERM_ACL_READ_ONLY || len < 9)
+        return 0;
+      memset(&this->reply_[4], 0, 4);
+      return 8;
+    case REQ_UNSUBSCRIBE:
+      if ((client->permissions & PERM_ACL_ROLE_MASK) < PERM_ACL_READ_ONLY)
+        return 0;
+      memset(&this->reply_[4], 0, 8);
+      this->getRNG()->random(&this->reply_[12], 2);
+      return 14;
     default:
       return 0;
   }
@@ -521,6 +571,8 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
     snprintf(reply, size, "> %.6f", p->longitude());
   } else if (strcmp(cmd, "get advert.interval") == 0 || strcmp(cmd, "get flood.advert.interval") == 0) {
     snprintf(reply, size, "> %lu", (unsigned long) (p->advert_interval_ms() / 60000));
+  } else if (strcmp(cmd, "get advert.loc") == 0) {
+    snprintf(reply, size, "> %s", p->advert_loc_policy() ? "share" : "none");
   } else if (strcmp(cmd, "get role") == 0) {
     snprintf(reply, size, "> repeater");
   } else if (strncmp(cmd, "set ", 4) == 0 || strncmp(cmd, "password ", 9) == 0) {
@@ -552,23 +604,32 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
   }
 
   if (type == PAYLOAD_TYPE_REQ) {
-    if (ts <= c->last_timestamp)
+    if (ts <= c->last_req_timestamp)
       return;  // replay
     int reply_len = this->handle_request_(c, ts, &data[4], len - 4);
     if (reply_len == 0)
       return;
-    c->last_timestamp = ts;
+    c->last_req_timestamp = ts;
     c->last_activity = this->getRTCClock()->getCurrentTime();
     static const char *const REQ_NAMES[] = {"?", "status", "keep-alive", "telemetry", "?", "access list",
-                                            "neighbours", "owner info"};
-    ESP_LOGI(TAG, "%s request from [%s] (%s), %d-byte reply %s", data[4] < 8 ? REQ_NAMES[data[4]] : "?",
-             key_prefix(c->id.pub_key).c_str(), c->is_admin() ? "admin" : "guest", reply_len,
+                                            "neighbours", "owner info", "subscribe", "unsubscribe"};
+    ESP_LOGI(TAG, "%s request from [%s] (%s), %d-byte reply %s", data[4] < 10 ? REQ_NAMES[data[4]] : "?",
+             key_prefix(c->id.pub_key).c_str(), role_name_(c->permissions), reply_len,
              packet->isRouteFlood() ? "with path (flood)" : (c->out_path_len != OUT_PATH_UNKNOWN ? "direct" : "flood"));
     this->server_reply_(c, secret, packet, this->reply_, reply_len, PAYLOAD_TYPE_RESPONSE, RESPONSE_DELAY_MS);
   } else if (type == PAYLOAD_TYPE_TXT_MSG && c->is_admin()) {  // admin CLI
     uint8_t flags = data[4] >> 2;
     if (!(flags == TXT_TYPE_PLAIN || flags == TXT_TYPE_CLI_DATA || flags == TXT_TYPE_CLI_COMMAND))
       return;
+    if (!mesh::isValidUtf8TextAndPadding(&data[5], len - 5)) {
+      ESP_LOGW(TAG, "Admin [%s]: invalid text dropped", key_prefix(c->id.pub_key).c_str());
+      this->_err_flags |= ERR_EVENT_DIAG1;  // reported in the next status
+      return;
+    }
+    if (this->reply_echo_.matches(data, 5 + strnlen((const char *) &data[5], len - 5))) {
+      ESP_LOGW(TAG, "Admin [%s]: our own CLI reply came back, dropped", key_prefix(c->id.pub_key).c_str());
+      return;
+    }
     if (ts < c->last_timestamp)
       return;  // replay
     bool retry = ts == c->last_timestamp;
@@ -589,7 +650,7 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
     }
     if (retry)
       return;
-    uint8_t temp[166];
+    uint8_t temp[169];  // 5-byte header + 3-byte reflected CLI prefix + 160-byte reply + NUL
     char *reply = (char *) &temp[5];
     this->handle_admin_cli_(command, reply, sizeof(temp) - 5);
     ESP_LOGI(TAG, "Admin [%s]: '%s' -> %s", key_prefix(c->id.pub_key).c_str(), command, reply);
@@ -601,6 +662,7 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
       now++;
     memcpy(temp, &now, 4);
     temp[4] = TXT_TYPE_CLI_DATA << 2;
+    this->reply_echo_.note(temp, 5 + rlen);
     mesh::Packet *r = this->createDatagram(PAYLOAD_TYPE_TXT_MSG, c->id, secret, temp, 5 + rlen);
     if (r == nullptr)
       return;

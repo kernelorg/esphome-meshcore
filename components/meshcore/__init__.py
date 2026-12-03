@@ -103,6 +103,7 @@ def _telemetry_channels(sensors):
     return out
 CONF_ADMIN_PASSWORD = "admin_password"
 CONF_GUEST_PASSWORD = "guest_password"
+CONF_READONLY_PASSWORD = "readonly_password"
 CONF_PIN = "pin"
 
 _LOGGER = logging.getLogger(__name__)
@@ -206,6 +207,8 @@ CONFIG_SCHEMA = cv.Schema(
         # repeater role: logins over the air (as MeshCore's simple_repeater, max 15 characters)
         cv.Optional(CONF_ADMIN_PASSWORD): cv.All(cv.string_strict, cv.Length(min=1, max=15)),
         cv.Optional(CONF_GUEST_PASSWORD): cv.All(cv.string, cv.Length(max=15)),
+        # read-only login (upstream ro.password): guest plus the sensors in telemetry
+        cv.Optional(CONF_READONLY_PASSWORD): cv.All(cv.string_strict, cv.Length(min=1, max=15)),
         cv.Optional(CONF_BATTERY_VOLTAGE): cv.use_id(sensor.Sensor),
         # no battery: report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty
         cv.Optional(CONF_EXTERNAL_POWER, default=False): cv.boolean,
@@ -260,8 +263,12 @@ def _final_validate(config):
     full = fv.full_config.get()
     if CONF_TCP_PORT in config and not any(k in full for k in ("wifi", "ethernet", "openthread")):
         raise cv.Invalid("tcp_port needs a network component (wifi: or ethernet:)")
-    if (CONF_ADMIN_PASSWORD in config or CONF_GUEST_PASSWORD in config) and config[CONF_ROLE] != "repeater":
-        raise cv.Invalid("admin_password / guest_password need role: repeater")
+    passwords = [k for k in (CONF_ADMIN_PASSWORD, CONF_GUEST_PASSWORD, CONF_READONLY_PASSWORD) if k in config]
+    if passwords and config[CONF_ROLE] != "repeater":
+        raise cv.Invalid("admin_password / guest_password / readonly_password need role: repeater")
+    values = [config[k] for k in passwords if config[k] != ""]
+    if len(values) != len(set(values)):
+        raise cv.Invalid("admin_password, guest_password and readonly_password must differ")
     if config[CONF_CLIENT_REPEAT] and config[CONF_ROLE] == "repeater":
         raise cv.Invalid("client_repeat is for role: client (a repeater always forwards)")
     if CONF_BLE in config and any(k in full for k in ("esp32_ble", "esp32_ble_tracker", "esp32_ble_server")):
@@ -339,12 +346,13 @@ async def to_code(config):
             raise cv.Invalid("meshcore needs the sx126x variable packet length (no payload_length)")
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
-    if CONF_ADMIN_PASSWORD in config or CONF_GUEST_PASSWORD in config:
+    if any(k in config for k in (CONF_ADMIN_PASSWORD, CONF_GUEST_PASSWORD, CONF_READONLY_PASSWORD)):
         cg.add(
             var.set_passwords(
                 config.get(CONF_ADMIN_PASSWORD, ""),
                 config.get(CONF_GUEST_PASSWORD, ""),
                 CONF_GUEST_PASSWORD in config,
+                config.get(CONF_READONLY_PASSWORD, ""),
             )
         )
     if (ble := config.get(CONF_BLE)) is not None:

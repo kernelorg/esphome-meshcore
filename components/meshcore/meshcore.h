@@ -12,6 +12,7 @@
 #include <Mesh.h>
 #include <helpers/BaseSerialInterface.h>
 #include <helpers/BaseChatMesh.h>
+#include <helpers/ReplyEchoGuard.h>
 #include <helpers/StaticPoolPacketManager.h>
 
 #include <cmath>
@@ -285,8 +286,10 @@ class EsphomeMesh : public BaseChatMesh {
     uint8_t out_path_len;
     uint8_t out_path[MAX_PATH_SIZE];
     uint8_t shared_secret[PUB_KEY_SIZE];
-    uint32_t last_timestamp;  // by their clock
-    uint32_t last_activity;   // by ours
+    uint32_t last_timestamp;      // by their clock: logins and CLI text
+    uint32_t last_req_timestamp;  // by their clock: requests
+    uint32_t last_activity;       // by ours
+    bool shared_login;            // logged in with the guest or read-only password
     bool is_admin() const { return (this->permissions & 3) == 3; }
   };
   struct Neighbour {
@@ -299,7 +302,7 @@ class EsphomeMesh : public BaseChatMesh {
   static constexpr int NEIGHBOURS_SIZE = 16;
   bool server_enabled_() const;
   AclClient *acl_find_(const uint8_t *pub_key);
-  AclClient *acl_put_(const mesh::Identity &id);
+  AclClient *acl_put_(const mesh::Identity &id, bool shared_login);
   uint8_t handle_login_(const mesh::Identity &sender, const uint8_t *secret, uint32_t ts, const char *password,
                         bool is_flood);
   int handle_request_(AclClient *client, uint32_t ts, const uint8_t *payload, size_t len);
@@ -320,6 +323,7 @@ class EsphomeMesh : public BaseChatMesh {
   int peer_total_{0};
   Neighbour neighbours_[NEIGHBOURS_SIZE]{};
   uint8_t reply_[MAX_PACKET_PAYLOAD];
+  ReplyEchoGuard reply_echo_;  // our last CLI replies, refused if they come back as commands
 
   // companion helpers
   bool app_connected_() const { return this->transport_ != nullptr && this->transport_->connected(); }
@@ -430,17 +434,21 @@ class MeshCoreComponent : public Component {
     this->freq_hz_ = this->yaml_freq_hz_ = freq_hz;
     this->tx_power_ = tx_power;
   }
-  void set_passwords(const std::string &admin, const std::string &guest, bool guest_enabled) {
+  void set_passwords(const std::string &admin, const std::string &guest, bool guest_enabled,
+                     const std::string &readonly) {
     this->admin_password_ = admin;
     this->guest_password_ = guest;
     this->guest_enabled_ = guest_enabled;
+    this->readonly_password_ = readonly;
   }
+  const std::string &readonly_password() const { return this->readonly_password_; }
   const std::string &admin_password() const { return this->admin_password_; }
   const std::string &guest_password() const { return this->guest_password_; }
   bool guest_enabled() const { return this->guest_enabled_; }
   uint32_t advert_interval_ms() const { return this->advert_interval_ms_; }
   void set_tcp_port(uint16_t port) { this->transports_.push_back(this->tcp_ = new TcpTransport(port)); }
 #ifdef USE_MESHCORE_BLE
+  const std::string &ble_name() const { static const std::string none; return this->ble_ ? this->ble_->device_name() : none; }
   void set_ble(const std::string &name, uint32_t pin) {
     this->transports_.push_back(this->ble_ = new BleTransport(name, pin));
   }
@@ -573,6 +581,7 @@ class MeshCoreComponent : public Component {
   uint8_t telemetry_modes_{2};  // battery to everyone, location to no one
   std::string admin_password_;
   std::string guest_password_;
+  std::string readonly_password_;
   bool guest_enabled_{false};
   int8_t tx_power_{22};
   TcpTransport *tcp_{nullptr};

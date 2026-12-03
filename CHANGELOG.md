@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- MeshCore stack from upstream `companion-v1.19.0` (was `companion-v1.18.0`): empty contact slots are
+  skipped, direct text must be valid UTF-8, a flood ACK for this node again retries the return path; the
+  apps see firmware `v1.19.0-esphome`.
+- Repeater, as `simple_repeater` 1.19.0:
+  - `readonly_password`: read-only logins, which get the sensors in telemetry like admins.
+  - Guest and read-only logins never push admins out of the access list, nor turn an admin's entry
+    into a guest one.
+  - Requests have their own replay counter, so a CLI command no longer makes the next request look
+    replayed.
+  - Admin CLI text that is not valid UTF-8, or is the repeater's own reply coming back, is dropped.
+  - Telemetry subscriptions are answered as upstream without regions (refused), instead of timing out.
+  - CLI `get advert.loc`.
+- Companion CLI: `get ble.name`; `set ble.name` and `adc.multiplier` answer as on boards without them.
+
 ## v6.1 — 2026-11-30
 
 - Fix: with radio settings saved from the app (e.g. client repeat), the radio failed at boot

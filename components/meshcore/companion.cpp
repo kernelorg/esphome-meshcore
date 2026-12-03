@@ -19,9 +19,9 @@ namespace meshcore {
 
 static const char *const TAG = "meshcore";
 
-// protocol version this implementation follows (MeshCore companion v1.18)
+// protocol version this implementation follows (MeshCore companion v1.19)
 static constexpr uint8_t FIRMWARE_VER_CODE = 14;
-static constexpr const char *FIRMWARE_VERSION = "v1.18.0-esphome";
+static constexpr const char *FIRMWARE_VERSION = "v1.19.0-esphome";
 #ifdef MESHCORE_BUILD_DATE
 static constexpr const char *FIRMWARE_BUILD_DATE = MESHCORE_BUILD_DATE;
 #else
@@ -785,8 +785,17 @@ void EsphomeMesh::handle_cli_(const char *cmd, char *reply, size_t size) {
   } else if (strcmp(cmd, "get wifi.pwd") == 0) {
     snprintf(reply, size, "> (hidden; set in YAML)");
   } else if (strncmp(cmd, "set wifi.", 9) == 0 || strncmp(cmd, "set name ", 9) == 0 ||
-             strncmp(cmd, "set pin ", 8) == 0 || strncmp(cmd, "set tz.offset ", 14) == 0) {
+             strncmp(cmd, "set pin ", 8) == 0 || strncmp(cmd, "set tz.offset ", 14) == 0 ||
+             strncmp(cmd, "set ble.name", 12) == 0) {
     snprintf(reply, size, "Error, configured in ESPHome YAML");
+  } else if (strcmp(cmd, "get ble.name") == 0) {
+#ifdef USE_MESHCORE_BLE
+    snprintf(reply, size, "> %s", p->ble_name().c_str());
+#else
+    snprintf(reply, size, "> (no ble)");
+#endif
+  } else if (strncmp(cmd, "set adc.multiplier ", 19) == 0 || strcmp(cmd, "get adc.multiplier") == 0) {
+    snprintf(reply, size, "Error: unsupported");  // the battery_voltage sensor is calibrated in YAML
   } else if (strcmp(cmd, "get tz.offset") == 0) {
     snprintf(reply, size, "> 0");
   } else if (strcmp(cmd, "get radio") == 0) {

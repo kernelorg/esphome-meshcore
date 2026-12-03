@@ -18,7 +18,7 @@ FILES=(
   src/helpers/TxtDataHelpers.h src/helpers/TxtDataHelpers.cpp
   src/helpers/StaticPoolPacketManager.h src/helpers/StaticPoolPacketManager.cpp
   src/helpers/ContactInfo.h src/helpers/ChannelDetails.h src/helpers/UTF8Helpers.h
-  src/helpers/BaseSerialInterface.h
+  src/helpers/BaseSerialInterface.h src/helpers/ReplyEchoGuard.h
 )
 rm -rf "$LIB/src" "$LIB/ed25519"
 for f in "${FILES[@]}"; do
