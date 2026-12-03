@@ -17,6 +17,14 @@
 - `path_hash_size`: 1, 2 or 3 bytes per repeater hash in the paths of the node's own flood packets, as
   upstream `path.hash.mode`; the app's setting (radio settings) is applied and kept in NVS, before it was
   refused. Repeater CLI `get path.hash.mode`.
+- Regions, as upstream: a repeater with `regions` forwards only the scoped floods of the regions it
+  allows (and unscoped floods unless `unscoped_flood: false`), and replies in the request's scope; its
+  own floods use `default_scope`. Repeater CLI `region`, `region get`, `region default`.
+- A repeater answers anonymous queries from the apps: its regions (`*` without `regions`), name and
+  `owner_info`, and clock; before the apps' repeater info timed out. `owner_info` is also in the owner
+  info request and CLI `get owner.info`.
+- A client sends its floods in the scope the app sets (scope override, or the default scope, kept in
+  NVS); before the app's region settings were accepted but not applied.
 - Companion CLI: `get ble.name`; `set ble.name` and `adc.multiplier` answer as on boards without them.
 
 ## v6.1 — 2026-11-30

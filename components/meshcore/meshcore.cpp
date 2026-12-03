@@ -368,17 +368,42 @@ mesh::Packet *EsphomeMesh::create_advert(uint8_t type, const char *name, bool wi
 
 float EsphomeMesh::getAirtimeBudgetFactor() const { return this->parent_->airtime_factor(); }
 
-bool EsphomeMesh::allowPacketForward(const mesh::Packet *packet) { return this->parent_->forwards(); }
+bool EsphomeMesh::allowPacketForward(const mesh::Packet *packet) {
+  if (!this->parent_->forwards())
+    return false;
+  // a repeater with regions forwards only the floods of regions it allows (onRecvPacket() found it)
+  if (this->parent_->role() == ROLE_REPEATER && this->regions_enabled() && packet->isRouteFlood() &&
+      this->recv_region_ == RECV_REGION_NONE) {
+    ESP_LOGD(TAG, "Flood not forwarded: %s", packet->getRouteType() == ROUTE_TYPE_FLOOD ? "unscoped floods denied"
+                                                                                        : "region unknown or denied");
+    return false;
+  }
+  return true;
+}
+
+static const char *route_name(const mesh::Packet *p) {
+  switch (p->getRouteType()) {
+    case ROUTE_TYPE_TRANSPORT_FLOOD:
+      return "flood (scoped)";
+    case ROUTE_TYPE_FLOOD:
+      return "flood";
+    case ROUTE_TYPE_TRANSPORT_DIRECT:
+      return "direct (scoped)";
+    default:
+      return "direct";
+  }
+}
 
 void EsphomeMesh::logRx(mesh::Packet *packet, int len, float score) {
-  ESP_LOGD(TAG, "RX len=%d type=%d route=%s path=%d snr=%.2f rssi=%.0f score=%.2f", len, packet->getPayloadType(),
-           packet->isRouteDirect() ? "direct" : "flood", packet->getPathHashCount(), this->_radio->getLastSNR(),
+  ESP_LOGD(TAG, "RX len=%d type=%d route=%s path=%d (%dB hashes) snr=%.2f rssi=%.0f score=%.2f", len,
+           packet->getPayloadType(), route_name(packet), packet->getPathHashCount(),
+           packet->getPathHashSize(), this->_radio->getLastSNR(),
            this->_radio->getLastRSSI(), score);
 }
 
 void EsphomeMesh::logTx(mesh::Packet *packet, int len) {
-  ESP_LOGD(TAG, "TX len=%d type=%d route=%s path=%d", len, packet->getPayloadType(),
-           packet->isRouteDirect() ? "direct" : "flood", packet->getPathHashCount());
+  ESP_LOGD(TAG, "TX len=%d type=%d route=%s path=%d (%dB hashes)", len, packet->getPayloadType(), route_name(packet),
+           packet->getPathHashCount(), packet->getPathHashSize());
 }
 
 void EsphomeMesh::logTxFail(mesh::Packet *packet, int len) {
@@ -386,6 +411,13 @@ void EsphomeMesh::logTxFail(mesh::Packet *packet, int len) {
 }
 
 // ---------------------------------------------------------------- component
+
+struct StoredScope {
+  uint32_t magic;
+  char name[31];
+  uint8_t key[16];
+};
+static constexpr uint32_t SCOPE_MAGIC = 0x4D435343;  // "MCSC"
 
 struct StoredIdentity {
   uint32_t magic;
@@ -468,6 +500,24 @@ void MeshCoreComponent::setup() {
     ESP_LOGI(TAG, "Path hash size from the app: %u byte(s)", hash_size);
   }
   this->mesh_->set_path_hash_size(hash_size);
+  for (auto &r : this->yaml_regions_)
+    this->mesh_->add_region(r.first.c_str(), r.second);
+  this->mesh_->set_unscoped_flood(this->unscoped_flood_);
+  if (!this->yaml_regions_.empty())
+    ESP_LOGI(TAG, "%u region(s), unscoped floods %s", (unsigned) this->yaml_regions_.size(),
+             this->unscoped_flood_ ? "forwarded" : "denied");
+  // default flood scope: the app's (NVS), else YAML
+  this->scope_pref_ = global_preferences->make_preference<StoredScope>(fnv1_hash("meshcore_scope"), true);
+  StoredScope ss{};
+  if (this->scope_pref_.load(&ss) && ss.magic == SCOPE_MAGIC) {
+    ss.name[sizeof(ss.name) - 1] = 0;
+    ScopeKey k;
+    memcpy(k.key, ss.key, sizeof(k.key));
+    this->mesh_->set_default_scope(ss.name, k);
+    ESP_LOGI(TAG, "Default flood scope from the app: %s", ss.name[0] ? ss.name : "<null>");
+  } else if (!this->yaml_default_scope_.empty()) {
+    this->mesh_->set_default_scope(this->yaml_default_scope_, ScopeKey::for_region(this->yaml_default_scope_.c_str()));
+  }
   this->load_identity_();
 
   for (size_t i = 0; i < this->channel_conf_.size() && i < (size_t) MAX_GROUP_CHANNELS; i++) {
@@ -590,6 +640,25 @@ void MeshCoreComponent::set_app_telemetry_modes(uint8_t modes) {
   this->telemetry_pref_.save(&stored);
   global_preferences->sync();
   ESP_LOGI(TAG, "Telemetry permissions set by the app: 0x%02X", modes);
+}
+
+void MeshCoreComponent::set_app_default_scope(const std::string &name, const uint8_t *key) {
+  ScopeKey k;
+  if (!name.empty()) {
+    memcpy(k.key, key, sizeof(k.key));
+    if (k.is_null())
+      k = ScopeKey::for_region(name.c_str());
+  }
+  this->mesh_->set_default_scope(name, k);
+  StoredScope ss{};
+  if (name != this->yaml_default_scope_ || (!name.empty() && memcmp(k.key, ScopeKey::for_region(name.c_str()).key, 16) != 0)) {
+    ss.magic = SCOPE_MAGIC;  // differs from YAML: kept; else the record is cleared
+    strncpy(ss.name, name.c_str(), sizeof(ss.name) - 1);
+    memcpy(ss.key, k.key, sizeof(ss.key));
+  }
+  this->scope_pref_.save(&ss);
+  global_preferences->sync();
+  ESP_LOGI(TAG, "Default flood scope set by the app: %s", name.empty() ? "<null>" : name.c_str());
 }
 
 uint8_t MeshCoreComponent::path_hash_size() const {

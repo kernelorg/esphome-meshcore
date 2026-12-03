@@ -1467,11 +1467,45 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     p->reset_contacts_storage();
     this->write_ok_();
     App.safe_reboot();
-  } else if (cmd == CMD_SET_FLOOD_SCOPE_KEY || cmd == CMD_SET_DEFAULT_FLOOD_SCOPE) {
-    this->write_ok_();  // region scopes are not used: floods go unscoped
+  } else if (cmd == CMD_SET_FLOOD_SCOPE_KEY && len >= 2 && f[1] == 0) {
+    // scope override for the app's floods (16-byte key), or back to the default scope
+    if (len >= 2 + 16) {
+      memcpy(this->send_scope_.key, &f[2], 16);
+    } else {
+      memset(this->send_scope_.key, 0, 16);
+    }
+    this->send_unscoped_ = false;
+    ESP_LOGI(TAG, "App flood scope: %s", this->send_scope_.is_null() ? "default" : "set");
+    this->write_ok_();
+  } else if (cmd == CMD_SET_FLOOD_SCOPE_KEY && len >= 2 && f[1] == 1) {
+    this->send_unscoped_ = true;  // the app asks for unscoped floods
+    ESP_LOGI(TAG, "App flood scope: none (unscoped)");
+    this->write_ok_();
+  } else if (cmd == CMD_SET_DEFAULT_FLOOD_SCOPE && len >= 1) {
+    if (len >= 1 + 31 + 16) {
+      size_t n = strnlen((const char *) &f[1], 31);
+      if (n > 0 && n < 31) {
+        const char *name = (const char *) &f[1];
+        p->set_app_default_scope(std::string(name[0] == '#' ? name + 1 : name), &f[1 + 31]);
+        this->write_ok_();
+      } else {
+        this->write_err_(ERR_CODE_ILLEGAL_ARG);
+      }
+    } else {
+      static const uint8_t zero[16] = {};
+      p->set_app_default_scope("", zero);
+      this->write_ok_();
+    }
   } else if (cmd == CMD_GET_DEFAULT_FLOOD_SCOPE) {
-    uint8_t b = RESP_CODE_DEFAULT_FLOOD_SCOPE;
-    this->write_(&b, 1);
+    this->out_[0] = RESP_CODE_DEFAULT_FLOOD_SCOPE;
+    if (!this->default_scope_name_.empty()) {
+      memset(&this->out_[1], 0, 31);
+      strncpy((char *) &this->out_[1], this->default_scope_name_.c_str(), 30);
+      memcpy(&this->out_[1 + 31], this->default_scope_.key, 16);
+      this->write_(this->out_, 1 + 31 + 16);
+    } else {
+      this->write_(this->out_, 1);
+    }
   } else if (cmd == CMD_SEND_CONTROL_DATA && len >= 2 && (f[1] & 0x80) != 0) {
     mesh::Packet *pkt = this->createControlData(&f[1], len - 1);
     if (pkt != nullptr) {

@@ -326,32 +326,44 @@ uint8_t EsphomeMesh::handle_login_(const mesh::Identity &sender, const uint8_t *
 
 void EsphomeMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const mesh::Identity &sender,
                                  uint8_t *data, size_t len) {
-  if (packet->getPayloadType() != PAYLOAD_TYPE_ANON_REQ || !this->server_enabled_() || len < 5)
+  if (packet->getPayloadType() != PAYLOAD_TYPE_ANON_REQ || this->parent_->role() != ROLE_REPEATER || len < 5)
     return;
   uint32_t ts;
   memcpy(&ts, data, 4);
   data[len] = 0;
-  if (!(data[4] == 0 || data[4] >= ' '))
-    return;  // anonymous region/owner/clock queries are not served
-  uint8_t reply_len = this->handle_login_(sender, secret, ts, (const char *) &data[4], packet->isRouteFlood());
+  uint8_t reply_len;
+  this->reply_path_len_ = 0xFF;
+  if (data[4] == 0 || data[4] >= ' ') {  // a password: login
+    if (!this->server_enabled_())
+      return;
+    reply_len = this->handle_login_(sender, secret, ts, (const char *) &data[4], packet->isRouteFlood());
+  } else if (packet->isRouteDirect()) {  // regions / owner / clock query
+    reply_len = this->handle_anon_query_(sender, ts, data[4], &data[5], len - 5);
+  } else {
+    return;
+  }
   if (reply_len == 0)
     return;
+  // reply route as upstream: path return for a flood request, else the supplied path, the client's
+  // stored path, or flood
   AclClient *c = this->acl_find_(sender.pub_key);
   if (packet->isRouteFlood()) {
     // tell the sender the path to us, with the reply inside
     mesh::Packet *path = this->createPathReturn(sender, secret, packet->path, packet->path_len, PAYLOAD_TYPE_RESPONSE,
                                                 this->reply_, reply_len);
     if (path != nullptr)
-      this->sendFlood(path, RESPONSE_DELAY_MS, this->path_hash_size_);
+      this->flood_reply_(path, RESPONSE_DELAY_MS);
     return;
   }
   mesh::Packet *reply = this->createDatagram(PAYLOAD_TYPE_RESPONSE, sender, secret, this->reply_, reply_len);
   if (reply == nullptr)
     return;
-  if (c != nullptr && c->out_path_len != OUT_PATH_UNKNOWN) {
+  if (this->reply_path_len_ != 0xFF) {
+    this->sendDirect(reply, this->reply_path_, this->reply_path_len_, RESPONSE_DELAY_MS);
+  } else if (c != nullptr && c->out_path_len != OUT_PATH_UNKNOWN) {
     this->sendDirect(reply, c->out_path, c->out_path_len, RESPONSE_DELAY_MS);
   } else {
-    this->sendFlood(reply, RESPONSE_DELAY_MS, this->path_hash_size_);
+    this->flood_reply_(reply, RESPONSE_DELAY_MS);
   }
 }
 
@@ -363,7 +375,7 @@ void EsphomeMesh::server_reply_(AclClient *c, const uint8_t *secret, mesh::Packe
     mesh::Packet *path =
         this->createPathReturn(c->id, secret, req->path, req->path_len, PAYLOAD_TYPE_RESPONSE, data, len);
     if (path != nullptr)
-      this->sendFlood(path, delay, this->path_hash_size_);
+      this->flood_reply_(path, delay);
     return;
   }
   mesh::Packet *reply = this->createDatagram(payload_type, c->id, secret, data, len);
@@ -372,7 +384,7 @@ void EsphomeMesh::server_reply_(AclClient *c, const uint8_t *secret, mesh::Packe
   if (c->out_path_len != OUT_PATH_UNKNOWN) {
     this->sendDirect(reply, c->out_path, c->out_path_len, delay);
   } else {
-    this->sendFlood(reply, delay, this->path_hash_size_);
+    this->flood_reply_(reply, delay);
   }
 }
 
@@ -471,8 +483,8 @@ int EsphomeMesh::handle_request_(AclClient *client, uint32_t ts, const uint8_t *
       return ofs + rofs;
     }
     case REQ_GET_OWNER_INFO: {
-      int n = snprintf((char *) &this->reply_[4], sizeof(this->reply_) - 4, "%s\n%s\n", FIRMWARE_VERSION,
-                       p->node_name().c_str());
+      int n = snprintf((char *) &this->reply_[4], sizeof(this->reply_) - 4, "%s\n%s\n%s", FIRMWARE_VERSION,
+                       p->node_name().c_str(), p->owner_info().c_str());
       return 4 + std::min<int>(n, sizeof(this->reply_) - 5);
     }
     case REQ_SUBSCRIBE:
@@ -571,6 +583,37 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
     snprintf(reply, size, "> %.6f", p->longitude());
   } else if (strcmp(cmd, "get advert.interval") == 0 || strcmp(cmd, "get flood.advert.interval") == 0) {
     snprintf(reply, size, "> %lu", (unsigned long) (p->advert_interval_ms() / 60000));
+  } else if (strcmp(cmd, "region") == 0) {
+    this->region_export_(reply, size, false);
+  } else if (strncmp(cmd, "region get ", 11) == 0) {
+    const char *name = cmd[11] == '#' ? cmd + 12 : cmd + 11;
+    const Region *found = nullptr;
+    for (auto &r : this->regions_) {
+      if (strcmp(r.name, name) == 0)
+        found = &r;
+    }
+    if (strcmp(name, "*") == 0) {
+      snprintf(reply, size, " * %s", this->unscoped_flood_ || !this->regions_enabled() ? "F" : "");
+    } else if (found != nullptr) {
+      snprintf(reply, size, " %s %s", found->name, found->deny_flood ? "" : "F");
+    } else {
+      snprintf(reply, size, "Err - unknown region");
+    }
+  } else if (strcmp(cmd, "region default") == 0) {
+    snprintf(reply, size, " default scope is %s",
+             this->default_scope_name_.empty() ? "<null>" : this->default_scope_name_.c_str());
+  } else if (strcmp(cmd, "region home") == 0) {
+    snprintf(reply, size, " home is *");
+  } else if (strncmp(cmd, "region ", 7) == 0) {
+    snprintf(reply, size, "Error: configured in ESPHome YAML");
+  } else if (strcmp(cmd, "get owner.info") == 0) {
+    size_t o = snprintf(reply, size, "> ");
+    for (char ch : p->owner_info()) {
+      if (o + 1 >= size)
+        break;
+      reply[o++] = ch == '\n' ? '|' : ch;
+    }
+    reply[o] = 0;
   } else if (strcmp(cmd, "get path.hash.mode") == 0) {
     snprintf(reply, size, "> %u", this->path_hash_size_ - 1);
   } else if (strcmp(cmd, "get advert.loc") == 0) {
@@ -645,7 +688,7 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
       mesh::Packet *a = this->createAck(ack);
       if (a != nullptr) {
         if (c->out_path_len == OUT_PATH_UNKNOWN)
-          this->sendFlood(a, ACK_DELAY_MS, this->path_hash_size_);
+          this->flood_reply_(a, ACK_DELAY_MS);
         else
           this->sendDirect(a, c->out_path, c->out_path_len, ACK_DELAY_MS);
       }
@@ -669,7 +712,7 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
     if (r == nullptr)
       return;
     if (c->out_path_len == OUT_PATH_UNKNOWN)
-      this->sendFlood(r, CLI_REPLY_DELAY_MS, this->path_hash_size_);
+      this->flood_reply_(r, CLI_REPLY_DELAY_MS);
     else
       this->sendDirect(r, c->out_path, c->out_path_len, CLI_REPLY_DELAY_MS);
   }

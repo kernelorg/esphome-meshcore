@@ -91,6 +91,10 @@ two use different frequencies, bandwidths and sync words.
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V, reported to apps and in repeater status |
 | `external_power` | `false` | no battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty |
 | `path_hash_size` | `1` | bytes per repeater hash in the paths of flood packets the node starts (1–3, upstream `path.hash.mode` + 1); larger hashes tell repeaters with the same first key byte apart, but repeaters with old firmware do not forward such packets. The app can change it on the node (kept in NVS) |
+| `regions` | — | `repeater` role: regions whose scoped floods it forwards, see [Regions](#regions) |
+| `unscoped_flood` | `true` | `repeater` role with `regions`: forward floods without a scope |
+| `default_scope` | — | region scope of the floods the node starts; the app may change it on a client |
+| `owner_info` | — | `repeater` role: owner info shown by the apps (`\|` starts a new line) |
 | `private_key_export` | `false` | the app may read the node's private key (upstream `ENABLE_PRIVATE_KEY_EXPORT`); needed for MQTT auth tokens, see [MQTT upload](#mqtt-upload-letsmesh) |
 | `client_repeat` | `false` | role `client`: also forward other nodes' packets on the `sx126x` frequency (see [Client repeat](#client-repeat)) |
 | `telemetry_base` | `all` | who gets this node's telemetry (battery) on request: `all`, `favourites` (contacts marked in the app) or `deny` |
@@ -257,17 +261,44 @@ meshcore:
 The node forwards flood and direct traffic and advertises as a repeater. Other nodes log in with one
 of the passwords, as with MeshCore's `simple_repeater`:
 
-- guests and admins: status (uptime, battery, queue, packet counts, airtime, last SNR/RSSI),
-  telemetry (battery voltage), neighbours (repeaters heard directly, zero hop), owner info;
+- guests, read-only logins and admins: status (uptime, battery, queue, packet counts, airtime, last
+  SNR/RSSI), telemetry (battery voltage; read-only and admins also the `telemetry_sensors`), neighbours
+  (repeaters heard directly, zero hop), owner info;
 - admins: the access list and a remote CLI: `ver`, `clock`, `time <epoch>`, `advert`, `reboot`,
-  `neighbors`, `discover.neighbors`, `get name|radio|freq|tx|af|repeat|lat|lon|advert.interval|role`.
-  Settings (`set ...`) stay in YAML.
+  `neighbors`, `discover.neighbors`, `region`, `region get <name>`, `region default`,
+  `get name|radio|freq|tx|af|repeat|lat|lon|advert.interval|advert.loc|role|owner.info|path.hash.mode`.
+  Settings (`set ...`, `region put|allowf|denyf|...`) stay in YAML.
+- anyone, without a login: the regions it forwards, its name and owner info, and its clock (the apps'
+  repeater info), at most 4 answers per 3 minutes.
 - node discovery: the repeater answers discover requests for repeaters (at most 4 per 2 minutes), and
   `discover.neighbors` (the apps' "discover neighbours") asks nearby repeaters to answer; those that do
   join the neighbour list.
 
 Up to 16 logged-in clients are kept in RAM; after a reboot clients log in again, and the neighbour
 list starts empty. Without either password the node forwards traffic but ignores logins.
+
+### Regions
+
+```yaml
+meshcore:
+  role: repeater
+  regions:
+    - pl-krk                  # floods scoped to #pl-krk are forwarded
+    - name: pl-waw
+      flood: false            # known, but its floods are not forwarded
+  unscoped_flood: true        # floods without a scope (region "*"); false forwards only the regions above
+  default_scope: pl-krk       # scope of the repeater's own floods (adverts, replies to unscoped requests)
+  owner_info: "Jan|jan@example.com"
+```
+
+As upstream regions: a scoped flood packet carries a code made with the region's key (from its name,
+`#pl-krk`), and a repeater with `regions` forwards it only if the region is listed with `flood: true`.
+Replies go back in the scope of the request. Without `regions` the repeater forwards every flood, scoped
+or not, and tells the apps it forwards `*`. Private regions (`$name`) and region hierarchies are not
+supported.
+
+A client sends its floods in the scope the app chooses (the default scope is kept in NVS; `default_scope`
+sets the initial one), as the companion firmware.
 
 A repeater is also a chat node for its own app (TCP/BLE). Apps show direct messages from a repeater
 contact in its status screen rather than in a chat, so to reach phones from a repeater use a channel.
@@ -342,9 +373,9 @@ who can reach it can then read the key and act as this node; keep the port on a 
 
 - No channel activity detection (CAD) before transmitting. As upstream's SX126x driver, a send is held
   while a packet is coming in (preamble or header seen).
-- Floods are sent without a region scope; region settings from the app are accepted but not applied.
-- No room server role, no anonymous region/owner/clock queries, no private key import from the app
-  (export only with `private_key_export`).
+- Regions: public ones only (no `$private` keys), no hierarchy, set in YAML (no `region` CLI changes);
+  no telemetry subscriptions (they are refused).
+- No room server role, no private key import from the app (export only with `private_key_export`).
 
 ## Updating MeshCore
 

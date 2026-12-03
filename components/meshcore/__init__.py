@@ -41,6 +41,38 @@ CONF_BLE = "ble"
 CONF_EXTERNAL_POWER = "external_power"
 CONF_CLIENT_REPEAT = "client_repeat"
 CONF_PATH_HASH_SIZE = "path_hash_size"
+CONF_REGIONS = "regions"
+CONF_FLOOD = "flood"
+CONF_UNSCOPED_FLOOD = "unscoped_flood"
+CONF_DEFAULT_SCOPE = "default_scope"
+CONF_OWNER_INFO = "owner_info"
+
+
+def _region_name(value):
+    """A public region name as upstream (letters, digits, '-'; an optional leading '#', not stored)."""
+    value = cv.string_strict(value)
+    name = value[1:] if value.startswith("#") else value
+    if not 1 <= len(name.encode()) <= 30:
+        raise cv.Invalid("region names have 1 to 30 bytes")
+    if name.startswith("$"):
+        raise cv.Invalid("private regions ($name) are not supported")
+    for ch in name:
+        if not (ch == "-" or ch.isdigit() or ord(ch) >= ord("A")):  # as upstream RegionMap::is_name_char
+            raise cv.Invalid(f"invalid character {ch!r} in region name {value!r}")
+    return name
+
+
+REGION_SCHEMA = cv.Any(
+    cv.All(_region_name, lambda v: {CONF_NAME: v, CONF_FLOOD: True}),
+    cv.Schema({cv.Required(CONF_NAME): _region_name, cv.Optional(CONF_FLOOD, default=True): cv.boolean}),
+)
+
+
+def _unique_regions(regions):
+    names = [r[CONF_NAME] for r in regions]
+    if len(names) != len(set(names)):
+        raise cv.Invalid("region names must be unique")
+    return regions
 CONF_PRIVATE_KEY_EXPORT = "private_key_export"
 CONF_TELEMETRY_BASE = "telemetry_base"
 CONF_TELEMETRY_LOCATION = "telemetry_location"
@@ -219,6 +251,15 @@ CONFIG_SCHEMA = cv.Schema(
         # bytes per repeater hash in the paths of flood packets this node starts (upstream path.hash.mode + 1);
         # the app may change it on a client (kept in NVS)
         cv.Optional(CONF_PATH_HASH_SIZE, default=1): cv.int_range(min=1, max=3),
+        # repeater regions (upstream "region"): flood packets scoped to a region are forwarded only for the
+        # regions listed with flood: true; without regions every flood is forwarded
+        cv.Optional(CONF_REGIONS): cv.All(cv.ensure_list(REGION_SCHEMA), cv.Length(min=1, max=32), _unique_regions),
+        # with regions: forward floods without a scope (region "*")
+        cv.Optional(CONF_UNSCOPED_FLOOD): cv.boolean,
+        # scope of the flood packets the node starts (adverts, replies, the app's messages); the app may change it
+        cv.Optional(CONF_DEFAULT_SCOPE): _region_name,
+        # repeater: owner info for the apps (upstream owner.info; '|' is a new line)
+        cv.Optional(CONF_OWNER_INFO): cv.All(cv.string, cv.Length(max=119)),
         # let the app read the private key (upstream ENABLE_PRIVATE_KEY_EXPORT), e.g. for the Home Assistant
         # integration's MQTT auth tokens (LetsMesh); anyone reaching the TCP port can then read it
         cv.Optional(CONF_PRIVATE_KEY_EXPORT, default=False): cv.boolean,
@@ -273,6 +314,11 @@ def _final_validate(config):
     values = [config[k] for k in passwords if config[k] != ""]
     if len(values) != len(set(values)):
         raise cv.Invalid("admin_password, guest_password and readonly_password must differ")
+    for key in (CONF_REGIONS, CONF_UNSCOPED_FLOOD, CONF_OWNER_INFO):
+        if key in config and config[CONF_ROLE] != "repeater":
+            raise cv.Invalid(f"{key} needs role: repeater")
+    if CONF_UNSCOPED_FLOOD in config and CONF_REGIONS not in config:
+        raise cv.Invalid("unscoped_flood needs regions (without them every flood is forwarded)")
     if config[CONF_CLIENT_REPEAT] and config[CONF_ROLE] == "repeater":
         raise cv.Invalid("client_repeat is for role: client (a repeater always forwards)")
     if CONF_BLE in config and any(k in full for k in ("esp32_ble", "esp32_ble_tracker", "esp32_ble_server")):
@@ -349,6 +395,13 @@ async def to_code(config):
         if int(conf.get("payload_length", 0) or 0) != 0:
             raise cv.Invalid("meshcore needs the sx126x variable packet length (no payload_length)")
     cg.add(var.set_path_hash_size(config[CONF_PATH_HASH_SIZE]))
+    for region in config.get(CONF_REGIONS, []):
+        cg.add(var.add_region(region[CONF_NAME], region[CONF_FLOOD]))
+    cg.add(var.set_unscoped_flood(config.get(CONF_UNSCOPED_FLOOD, True)))
+    if CONF_DEFAULT_SCOPE in config:
+        cg.add(var.set_default_scope(config[CONF_DEFAULT_SCOPE]))
+    if CONF_OWNER_INFO in config:
+        cg.add(var.set_owner_info(config[CONF_OWNER_INFO].replace("|", "\n")))
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
     if any(k in config for k in (CONF_ADMIN_PASSWORD, CONF_GUEST_PASSWORD, CONF_READONLY_PASSWORD)):

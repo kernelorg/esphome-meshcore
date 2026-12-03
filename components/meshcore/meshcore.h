@@ -199,6 +199,22 @@ class TcpTransport : public FrameTransport {
   std::vector<uint8_t> tx_;
 };
 
+// Flood scope (upstream TransportKey): a region's 16-byte key; flood packets in the scope carry a 2-byte
+// transport code (HMAC of the packet with the key) that repeaters match against their regions
+struct ScopeKey {
+  uint8_t key[16]{};
+  bool is_null() const;
+  uint16_t code_for(const mesh::Packet *pkt) const;
+  static ScopeKey for_region(const char *name);  // public "#name" region: SHA-256 of "#name"
+};
+
+// a repeater region (upstream RegionMap entry): flood packets scoped to it are forwarded unless deny_flood
+struct Region {
+  char name[31];  // without '#'
+  ScopeKey key;
+  bool deny_flood;
+};
+
 // BaseChatMesh with the callbacks routed back to the ESPHome component, and the companion protocol
 // (examples/companion_radio in MeshCore) that the MeshCore apps speak
 class EsphomeMesh : public BaseChatMesh {
@@ -213,16 +229,28 @@ class EsphomeMesh : public BaseChatMesh {
   mesh::LocalIdentity &identity() { return this->self_id; }
   void begin_mesh() { BaseChatMesh::begin(); }
   mesh::Packet *create_advert(uint8_t type, const char *name, bool with_pos, double lat, double lon);
-  void send_flood(mesh::Packet *pkt, uint32_t delay = 0) { this->sendFlood(pkt, delay, this->path_hash_size_); }
+  // own flood packets (adverts): in the default scope, if any
+  void send_flood(mesh::Packet *pkt, uint32_t delay = 0) { this->flood_scoped_(this->default_scope_, pkt, delay); }
   // bytes per repeater hash in the paths of flood packets this node starts (1..3), as upstream path_hash_mode + 1
   void set_path_hash_size(uint8_t size) { this->path_hash_size_ = size; }
   uint8_t path_hash_size() const { return this->path_hash_size_; }
   void sendFloodScoped(const ContactInfo &recipient, mesh::Packet *pkt, uint32_t delay_millis = 0) override {
-    this->sendFlood(pkt, delay_millis, this->path_hash_size_);
+    this->flood_app_scope_(pkt, delay_millis);
   }
   void sendFloodScoped(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t delay_millis = 0) override {
-    this->sendFlood(pkt, delay_millis, this->path_hash_size_);
+    this->flood_app_scope_(pkt, delay_millis);
   }
+  // regions (repeater): set from YAML; without any, every flood packet is forwarded
+  void add_region(const char *name, bool flood);
+  void set_unscoped_flood(bool allow) { this->unscoped_flood_ = allow; }
+  bool regions_enabled() const { return !this->regions_.empty(); }
+  // default flood scope (name without '#', "" = none)
+  void set_default_scope(const std::string &name, const ScopeKey &key) {
+    this->default_scope_name_ = name;
+    this->default_scope_ = key;
+  }
+  const std::string &default_scope_name() const { return this->default_scope_name_; }
+  const ScopeKey &default_scope() const { return this->default_scope_; }
   void send_zero_hop(mesh::Packet *pkt, uint32_t delay = 0) { this->sendZeroHop(pkt, delay); }
   void track_ack(uint32_t ack, ContactInfo *contact);
 
@@ -237,6 +265,7 @@ class EsphomeMesh : public BaseChatMesh {
 
  protected:
   float getAirtimeBudgetFactor() const override;
+  mesh::DispatcherAction onRecvPacket(mesh::Packet *pkt) override;
   bool allowPacketForward(const mesh::Packet *packet) override;
   void logRxRaw(float snr, float rssi, const uint8_t raw[], int len) override;
   void logRx(mesh::Packet *packet, int len, float score) override;
@@ -333,7 +362,27 @@ class EsphomeMesh : public BaseChatMesh {
   Neighbour neighbours_[NEIGHBOURS_SIZE]{};
   uint8_t reply_[MAX_PACKET_PAYLOAD];
   uint8_t path_hash_size_{1};
-  ReplyEchoGuard reply_echo_;  // our last CLI replies, refused if they come back as commands
+  ReplyEchoGuard reply_echo_;
+
+  // flood scopes and regions: regions.cpp
+  void flood_scoped_(const ScopeKey &scope, mesh::Packet *pkt, uint32_t delay);
+  void flood_app_scope_(mesh::Packet *pkt, uint32_t delay);  // the app's scope override, else the default
+  void flood_reply_(mesh::Packet *pkt, uint32_t delay);      // in the scope of the packet being answered
+  int region_export_(char *dest, size_t size, bool allowed_only) const;
+  uint8_t handle_anon_query_(const mesh::Identity &sender, uint32_t ts, uint8_t type, const uint8_t *data,
+                             size_t len);
+  static constexpr int RECV_REGION_NONE = -2, RECV_REGION_WILDCARD = -1;
+  std::vector<Region> regions_;
+  bool unscoped_flood_{true};
+  int recv_region_{RECV_REGION_NONE};  // region of the packet being handled (index, or the constants above)
+  std::string default_scope_name_;
+  ScopeKey default_scope_;
+  ScopeKey send_scope_;   // the app's scope override (CMD_SET_FLOOD_SCOPE_KEY)
+  bool send_unscoped_{false};
+  uint8_t reply_path_len_{0xFF};  // return path supplied in an anonymous query
+  uint8_t reply_path_[MAX_PATH_SIZE];
+  uint32_t anon_window_{0};
+  uint8_t anon_answers_{0};  // our last CLI replies, refused if they come back as commands
 
   // companion helpers
   bool app_connected_() const { return this->transport_ != nullptr && this->transport_->connected(); }
@@ -456,6 +505,14 @@ class MeshCoreComponent : public Component {
     this->readonly_password_ = readonly;
   }
   const std::string &readonly_password() const { return this->readonly_password_; }
+  void set_owner_info(const std::string &info) { this->owner_info_ = info; }
+  const std::string &owner_info() const { return this->owner_info_; }
+  // regions (repeater) and the default flood scope, from YAML; the app may change the default scope (NVS)
+  void add_region(const std::string &name, bool flood) { this->yaml_regions_.emplace_back(name, flood); }
+  void set_unscoped_flood(bool allow) { this->unscoped_flood_ = allow; }
+  void set_default_scope(const std::string &name) { this->yaml_default_scope_ = name; }
+  // from the app: name "" = none; a key of zeros is made from the name
+  void set_app_default_scope(const std::string &name, const uint8_t *key);
   const std::string &admin_password() const { return this->admin_password_; }
   const std::string &guest_password() const { return this->guest_password_; }
   bool guest_enabled() const { return this->guest_enabled_; }
@@ -598,6 +655,11 @@ class MeshCoreComponent : public Component {
   std::string admin_password_;
   std::string guest_password_;
   std::string readonly_password_;
+  std::string owner_info_;
+  std::vector<std::pair<std::string, bool>> yaml_regions_;
+  bool unscoped_flood_{true};
+  std::string yaml_default_scope_;
+  ESPPreferenceObject scope_pref_;
   bool guest_enabled_{false};
   int8_t tx_power_{22};
   TcpTransport *tcp_{nullptr};
