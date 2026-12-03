@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v7 — 2026-12-03
 
 - MeshCore stack from upstream `companion-v1.19.0` (was `companion-v1.18.0`): empty contact slots are
   skipped, direct text must be valid UTF-8, a flood ACK for this node again retries the return path; the
@@ -26,6 +26,8 @@
 - A client sends its floods in the scope the app sets (scope override, or the default scope, kept in
   NVS); before the app's region settings were accepted but not applied.
 - Companion CLI: `get ble.name`; `set ble.name` and `adc.multiplier` answer as on boards without them.
+- Build warning for region names with capital letters (the apps use lower case; the key depends on it).
+- RX/TX log lines show whether a flood is scoped and the path hash size.
 
 ## v6.1 — 2026-11-30
 
