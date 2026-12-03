@@ -56,6 +56,13 @@ def _region_name(value):
         raise cv.Invalid("region names have 1 to 30 bytes")
     if name.startswith("$"):
         raise cv.Invalid("private regions ($name) are not supported")
+    if name != name.lower():
+        _LOGGER.warning(
+            "Region %r has capital letters: the MeshCore apps use lower case names, and the scope key "
+            "depends on the case (%r is another region)",
+            name,
+            name.lower(),
+        )
     for ch in name:
         if not (ch == "-" or ch.isdigit() or ord(ch) >= ord("A")):  # as upstream RegionMap::is_name_char
             raise cv.Invalid(f"invalid character {ch!r} in region name {value!r}")

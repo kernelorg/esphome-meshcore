@@ -294,7 +294,8 @@ meshcore:
 As upstream regions: a scoped flood packet carries a code made with the region's key (from its name,
 `#pl-krk`), and a repeater with `regions` forwards it only if the region is listed with `flood: true`.
 Replies go back in the scope of the request. Without `regions` the repeater forwards every flood, scoped
-or not, and tells the apps it forwards `*`. Private regions (`$name`) and region hierarchies are not
+or not, and tells the apps it forwards `*`. Write region names in lower case, as the apps do: the key depends on the case, so `KRK` is another
+region than the apps' `krk`. Private regions (`$name`) and region hierarchies are not
 supported.
 
 A client sends its floods in the scope the app chooses (the default scope is kept in NVS; `default_scope`
