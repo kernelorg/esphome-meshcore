@@ -838,7 +838,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
     strncpy((char *) &this->out_[i], FIRMWARE_VERSION, 19);
     i += 20;
     this->out_[i++] = p->forwards() ? 1 : 0;
-    this->out_[i++] = 0;  // path hash mode: 1-byte hashes
+    this->out_[i++] = p->path_hash_size() - 1;  // path hash mode
     this->write_(this->out_, i);
     ESP_LOGI(TAG, "App connected (protocol v%u)", this->app_ver_);
   } else if (cmd == CMD_APP_START && len >= 8) {
@@ -1142,10 +1142,11 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
       this->multi_acks_ = f[4];
     this->write_ok_();
   } else if (cmd == CMD_SET_PATH_HASH_MODE && len >= 3 && f[1] == 0) {
-    if (f[2] == 0) {
-      this->write_ok_();
+    if (f[2] >= 3) {  // mode 3 is reserved upstream
+      this->write_err_(ERR_CODE_ILLEGAL_ARG);
     } else {
-      this->write_err_(ERR_CODE_ILLEGAL_ARG);  // only 1-byte path hashes
+      p->set_app_path_hash_size(f[2] + 1);
+      this->write_ok_();
     }
   } else if (cmd == CMD_REBOOT && len >= 7 && memcmp(&f[1], "reboot", 6) == 0) {
     ESP_LOGI(TAG, "Reboot requested by the app");

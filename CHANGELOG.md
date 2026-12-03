@@ -14,6 +14,9 @@
   - Admin CLI text that is not valid UTF-8, or is the repeater's own reply coming back, is dropped.
   - Telemetry subscriptions are answered as upstream without regions (refused), instead of timing out.
   - CLI `get advert.loc`.
+- `path_hash_size`: 1, 2 or 3 bytes per repeater hash in the paths of the node's own flood packets, as
+  upstream `path.hash.mode`; the app's setting (radio settings) is applied and kept in NVS, before it was
+  refused. Repeater CLI `get path.hash.mode`.
 - Companion CLI: `get ble.name`; `set ble.name` and `adc.multiplier` answer as on boards without them.
 
 ## v6.1 — 2026-11-30

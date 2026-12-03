@@ -40,6 +40,7 @@ CONF_BATTERY_VOLTAGE = "battery_voltage"
 CONF_BLE = "ble"
 CONF_EXTERNAL_POWER = "external_power"
 CONF_CLIENT_REPEAT = "client_repeat"
+CONF_PATH_HASH_SIZE = "path_hash_size"
 CONF_PRIVATE_KEY_EXPORT = "private_key_export"
 CONF_TELEMETRY_BASE = "telemetry_base"
 CONF_TELEMETRY_LOCATION = "telemetry_location"
@@ -215,6 +216,9 @@ CONFIG_SCHEMA = cv.Schema(
         # role client: also forward other nodes' packets, on the sx126x frequency (upstream allows it only on
         # 433.000 / 869.495 / 918.000 MHz, which the app can switch to); the app's setting is kept in NVS
         cv.Optional(CONF_CLIENT_REPEAT, default=False): cv.boolean,
+        # bytes per repeater hash in the paths of flood packets this node starts (upstream path.hash.mode + 1);
+        # the app may change it on a client (kept in NVS)
+        cv.Optional(CONF_PATH_HASH_SIZE, default=1): cv.int_range(min=1, max=3),
         # let the app read the private key (upstream ENABLE_PRIVATE_KEY_EXPORT), e.g. for the Home Assistant
         # integration's MQTT auth tokens (LetsMesh); anyone reaching the TCP port can then read it
         cv.Optional(CONF_PRIVATE_KEY_EXPORT, default=False): cv.boolean,
@@ -344,6 +348,7 @@ async def to_code(config):
         cg.add(var.set_radio_crc(bool(conf.get("crc_enable", False))))
         if int(conf.get("payload_length", 0) or 0) != 0:
             raise cv.Invalid("meshcore needs the sx126x variable packet length (no payload_length)")
+    cg.add(var.set_path_hash_size(config[CONF_PATH_HASH_SIZE]))
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
     if any(k in config for k in (CONF_ADMIN_PASSWORD, CONF_GUEST_PASSWORD, CONF_READONLY_PASSWORD)):

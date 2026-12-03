@@ -213,7 +213,16 @@ class EsphomeMesh : public BaseChatMesh {
   mesh::LocalIdentity &identity() { return this->self_id; }
   void begin_mesh() { BaseChatMesh::begin(); }
   mesh::Packet *create_advert(uint8_t type, const char *name, bool with_pos, double lat, double lon);
-  void send_flood(mesh::Packet *pkt, uint32_t delay = 0) { this->sendFlood(pkt, delay); }
+  void send_flood(mesh::Packet *pkt, uint32_t delay = 0) { this->sendFlood(pkt, delay, this->path_hash_size_); }
+  // bytes per repeater hash in the paths of flood packets this node starts (1..3), as upstream path_hash_mode + 1
+  void set_path_hash_size(uint8_t size) { this->path_hash_size_ = size; }
+  uint8_t path_hash_size() const { return this->path_hash_size_; }
+  void sendFloodScoped(const ContactInfo &recipient, mesh::Packet *pkt, uint32_t delay_millis = 0) override {
+    this->sendFlood(pkt, delay_millis, this->path_hash_size_);
+  }
+  void sendFloodScoped(const mesh::GroupChannel &channel, mesh::Packet *pkt, uint32_t delay_millis = 0) override {
+    this->sendFlood(pkt, delay_millis, this->path_hash_size_);
+  }
   void send_zero_hop(mesh::Packet *pkt, uint32_t delay = 0) { this->sendZeroHop(pkt, delay); }
   void track_ack(uint32_t ack, ContactInfo *contact);
 
@@ -323,6 +332,7 @@ class EsphomeMesh : public BaseChatMesh {
   int peer_total_{0};
   Neighbour neighbours_[NEIGHBOURS_SIZE]{};
   uint8_t reply_[MAX_PACKET_PAYLOAD];
+  uint8_t path_hash_size_{1};
   ReplyEchoGuard reply_echo_;  // our last CLI replies, refused if they come back as commands
 
   // companion helpers
@@ -430,6 +440,10 @@ class MeshCoreComponent : public Component {
   void set_telemetry_modes(uint8_t modes) { this->telemetry_modes_ = modes; }
   // from the app: kept in NVS and preferred over the YAML telemetry_* options
   void set_app_telemetry_modes(uint8_t modes);
+  // path hash size: YAML default, the app's choice kept in NVS
+  void set_path_hash_size(uint8_t size) { this->yaml_path_hash_size_ = size; }
+  void set_app_path_hash_size(uint8_t size);
+  uint8_t path_hash_size() const;
   void set_radio_info(uint32_t freq_hz, int8_t tx_power) {
     this->freq_hz_ = this->yaml_freq_hz_ = freq_hz;
     this->tx_power_ = tx_power;
@@ -557,6 +571,8 @@ class MeshCoreComponent : public Component {
   uint8_t advert_loc_policy_{1};  // 0: adverts without position, 1: with it (app setting)
   ESPPreferenceObject position_pref_;
   ESPPreferenceObject telemetry_pref_;
+  ESPPreferenceObject path_hash_pref_;
+  uint8_t yaml_path_hash_size_{1};
   void load_position_();
   void load_radio_();
   bool apply_radio_(uint32_t freq_hz, uint32_t bw_hz, uint8_t sf, uint8_t cr);

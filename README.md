@@ -90,6 +90,7 @@ two use different frequencies, bandwidths and sync words.
 | `readonly_password` | — | `repeater` role: read-only logins (upstream `ro.password`): as guest, plus the `telemetry_sensors`; the three passwords must differ |
 | `battery_voltage` | — | id of a `sensor` with the battery voltage in V, reported to apps and in repeater status |
 | `external_power` | `false` | no battery (mains, PoE): report a full cell (4.2 V, 100%) instead of 0 mV, which apps show as empty |
+| `path_hash_size` | `1` | bytes per repeater hash in the paths of flood packets the node starts (1–3, upstream `path.hash.mode` + 1); larger hashes tell repeaters with the same first key byte apart, but repeaters with old firmware do not forward such packets. The app can change it on the node (kept in NVS) |
 | `private_key_export` | `false` | the app may read the node's private key (upstream `ENABLE_PRIVATE_KEY_EXPORT`); needed for MQTT auth tokens, see [MQTT upload](#mqtt-upload-letsmesh) |
 | `client_repeat` | `false` | role `client`: also forward other nodes' packets on the `sx126x` frequency (see [Client repeat](#client-repeat)) |
 | `telemetry_base` | `all` | who gets this node's telemetry (battery) on request: `all`, `favourites` (contacts marked in the app) or `deny` |

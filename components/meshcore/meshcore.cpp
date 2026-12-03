@@ -459,6 +459,15 @@ void MeshCoreComponent::setup() {
     ESP_LOGI(TAG, "Telemetry permissions from the app: 0x%02X", this->telemetry_modes_);
   }
   this->mesh_->set_telemetry_modes(this->telemetry_modes_);
+  this->path_hash_pref_ = global_preferences->make_preference<uint16_t>(fnv1_hash("meshcore_path_hash"), true);
+  uint16_t stored_hash;
+  uint8_t hash_size = this->yaml_path_hash_size_;
+  if (this->path_hash_pref_.load(&stored_hash) && (stored_hash >> 8) == 0xA6 && (stored_hash & 0xFF) >= 1 &&
+      (stored_hash & 0xFF) <= 3) {
+    hash_size = stored_hash & 0xFF;
+    ESP_LOGI(TAG, "Path hash size from the app: %u byte(s)", hash_size);
+  }
+  this->mesh_->set_path_hash_size(hash_size);
   this->load_identity_();
 
   for (size_t i = 0; i < this->channel_conf_.size() && i < (size_t) MAX_GROUP_CHANNELS; i++) {
@@ -581,6 +590,19 @@ void MeshCoreComponent::set_app_telemetry_modes(uint8_t modes) {
   this->telemetry_pref_.save(&stored);
   global_preferences->sync();
   ESP_LOGI(TAG, "Telemetry permissions set by the app: 0x%02X", modes);
+}
+
+uint8_t MeshCoreComponent::path_hash_size() const {
+  return this->mesh_ != nullptr ? this->mesh_->path_hash_size() : this->yaml_path_hash_size_;
+}
+
+void MeshCoreComponent::set_app_path_hash_size(uint8_t size) {
+  this->mesh_->set_path_hash_size(size);
+  uint16_t stored = size == this->yaml_path_hash_size_ ? 0 : (0xA600 | size);  // the YAML size clears the record
+  this->path_hash_pref_.save(&stored);
+  global_preferences->sync();
+  ESP_LOGI(TAG, "Path hash size set by the app: %u byte(s)%s", size,
+           size == this->yaml_path_hash_size_ ? " (the YAML setting)" : "");
 }
 
 // Cayenne LPP value encodings (size in bytes, multiplier, signed), as the apps' decoders (pycayennelpp)

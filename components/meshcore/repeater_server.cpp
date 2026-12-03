@@ -342,7 +342,7 @@ void EsphomeMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, co
     mesh::Packet *path = this->createPathReturn(sender, secret, packet->path, packet->path_len, PAYLOAD_TYPE_RESPONSE,
                                                 this->reply_, reply_len);
     if (path != nullptr)
-      this->sendFlood(path, RESPONSE_DELAY_MS);
+      this->sendFlood(path, RESPONSE_DELAY_MS, this->path_hash_size_);
     return;
   }
   mesh::Packet *reply = this->createDatagram(PAYLOAD_TYPE_RESPONSE, sender, secret, this->reply_, reply_len);
@@ -351,7 +351,7 @@ void EsphomeMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, co
   if (c != nullptr && c->out_path_len != OUT_PATH_UNKNOWN) {
     this->sendDirect(reply, c->out_path, c->out_path_len, RESPONSE_DELAY_MS);
   } else {
-    this->sendFlood(reply, RESPONSE_DELAY_MS);
+    this->sendFlood(reply, RESPONSE_DELAY_MS, this->path_hash_size_);
   }
 }
 
@@ -363,7 +363,7 @@ void EsphomeMesh::server_reply_(AclClient *c, const uint8_t *secret, mesh::Packe
     mesh::Packet *path =
         this->createPathReturn(c->id, secret, req->path, req->path_len, PAYLOAD_TYPE_RESPONSE, data, len);
     if (path != nullptr)
-      this->sendFlood(path, delay);
+      this->sendFlood(path, delay, this->path_hash_size_);
     return;
   }
   mesh::Packet *reply = this->createDatagram(payload_type, c->id, secret, data, len);
@@ -372,7 +372,7 @@ void EsphomeMesh::server_reply_(AclClient *c, const uint8_t *secret, mesh::Packe
   if (c->out_path_len != OUT_PATH_UNKNOWN) {
     this->sendDirect(reply, c->out_path, c->out_path_len, delay);
   } else {
-    this->sendFlood(reply, delay);
+    this->sendFlood(reply, delay, this->path_hash_size_);
   }
 }
 
@@ -571,6 +571,8 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
     snprintf(reply, size, "> %.6f", p->longitude());
   } else if (strcmp(cmd, "get advert.interval") == 0 || strcmp(cmd, "get flood.advert.interval") == 0) {
     snprintf(reply, size, "> %lu", (unsigned long) (p->advert_interval_ms() / 60000));
+  } else if (strcmp(cmd, "get path.hash.mode") == 0) {
+    snprintf(reply, size, "> %u", this->path_hash_size_ - 1);
   } else if (strcmp(cmd, "get advert.loc") == 0) {
     snprintf(reply, size, "> %s", p->advert_loc_policy() ? "share" : "none");
   } else if (strcmp(cmd, "get role") == 0) {
@@ -643,7 +645,7 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
       mesh::Packet *a = this->createAck(ack);
       if (a != nullptr) {
         if (c->out_path_len == OUT_PATH_UNKNOWN)
-          this->sendFlood(a, ACK_DELAY_MS);
+          this->sendFlood(a, ACK_DELAY_MS, this->path_hash_size_);
         else
           this->sendDirect(a, c->out_path, c->out_path_len, ACK_DELAY_MS);
       }
@@ -667,7 +669,7 @@ void EsphomeMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_
     if (r == nullptr)
       return;
     if (c->out_path_len == OUT_PATH_UNKNOWN)
-      this->sendFlood(r, CLI_REPLY_DELAY_MS);
+      this->sendFlood(r, CLI_REPLY_DELAY_MS, this->path_hash_size_);
     else
       this->sendDirect(r, c->out_path, c->out_path_len, CLI_REPLY_DELAY_MS);
   }
