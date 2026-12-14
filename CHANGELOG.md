@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Sensor platform: besides `noise_floor`, the values of the repeater status: `last_rssi`, `last_snr`,
+  `packets_received`, `packets_sent`, `recv_errors`, `flood_dups`, `direct_dups`, `tx_airtime`,
+  `rx_airtime`, `tx_queue`.
+- Receive errors (packets lost to a bad header or CRC) and duplicate packets are counted; the repeater
+  status and the app's statistics showed 0 for them.
+
 ## v7.3 — 2026-12-14
 
 - Noise floor: the radio's noise floor is measured as upstream (it was always 0 in the repeater status

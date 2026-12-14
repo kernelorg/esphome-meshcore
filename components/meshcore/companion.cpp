@@ -1454,7 +1454,7 @@ void EsphomeMesh::handle_frame(uint8_t *f, size_t len) {
       i += 4;
     } else if (f[1] == STATS_TYPE_PACKETS) {
       uint32_t v[7] = {p->radio().rx_count(), p->radio().tx_count(), this->getNumSentFlood(),
-                       this->getNumSentDirect(), this->getNumRecvFlood(), this->getNumRecvDirect(), 0};
+                       this->getNumSentDirect(), this->getNumRecvFlood(), this->getNumRecvDirect(), p->radio().recv_errors()};
       memcpy(&this->out_[i], v, sizeof(v));
       i += sizeof(v);
     } else {

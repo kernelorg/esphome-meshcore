@@ -314,21 +314,33 @@ contact in its status screen rather than in a chat, so to reach phones from a re
 
 ## Sensors
 
-The radio's noise floor, measured as upstream: every 2 s the node averages 64 readings of the received
-signal strength while no packet comes in (floor at most -120 dBm). The apps show the same value in the
-repeater status and the node statistics. It needs the sx126x `busy_pin`.
+Radio and mesh statistics, the values of the repeater status (the apps show them too), published every
+`update_interval`; counters (`total_increasing`) start at 0 on boot. They need the sx126x `busy_pin`.
 
 ```yaml
 sensor:
   - platform: meshcore
-    update_interval: 60s     # how often the value is published (default 60s)
+    update_interval: 60s       # default 60s
     noise_floor:
       name: "Noise floor"
+    recv_errors:
+      name: "Receive errors"
 ```
 
-A floor well above about -120 dBm (62.5 kHz) is noise reaching the radio. With a 50 Ω load in place of
-the antenna it tells the two apart: if the floor drops, the noise comes from the air (a band-pass
-cavity filter helps against nearby LTE / GSM), if not, from the node's own electronics.
+| Sensor | Unit | |
+|---|---|---|
+| `noise_floor` | dBm | noise while no packet comes in, as upstream: every 2 s the average of 64 readings (floor at most -120) |
+| `last_rssi`, `last_snr` | dBm, dB | of the last packet received |
+| `packets_received`, `packets_sent` | | packets |
+| `recv_errors` | | packets lost to a bad header or CRC (a header seen, no packet followed) |
+| `flood_dups`, `direct_dups` | | packets heard again (the copies other repeaters send) |
+| `tx_airtime`, `rx_airtime` | s | time on air sending / receiving |
+| `tx_queue` | | packets waiting to be sent |
+
+A noise floor well above about -120 dBm (62.5 kHz) is noise reaching the radio. With a 50 Ω load in place
+of the antenna it tells the two apart: if the floor drops, the noise comes from the air (a band-pass
+cavity filter helps against nearby LTE / GSM), if not, from the node's own electronics. Many receive
+errors with good signal levels are another sign of interference.
 
 ## Automations
 

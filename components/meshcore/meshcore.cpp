@@ -41,6 +41,7 @@ void EsphomeRadio::on_packet(const std::vector<uint8_t> &packet, float rssi, flo
     this->rx_q_.pop_front();
   }
   this->rx_q_.push_back({packet, rssi, snr});
+  this->delivered_++;
 }
 
 int EsphomeRadio::recvRaw(uint8_t *bytes, int sz) {
@@ -113,6 +114,7 @@ void EsphomeRadio::after_configure() {
   this->tx_active_ = false;
   this->activity_at_ = 0;
   this->header_seen_ = false;
+  this->header_at_ = 0;
   this->mask_pending_ = this->busy_ != nullptr;  // once sx126x has set the chip up (it starts after us)
 }
 
@@ -208,6 +210,32 @@ void EsphomeRadio::set_rx_gain_() {
   this->rx_gain_reg_ = read;
 }
 
+// sx126x drops a packet with a CRC error without a word: a valid header that is followed by no packet (once
+// sx126x has cleared the flags, or after the longest packet's airtime) was a receive error; so is a bad header
+void EsphomeRadio::track_rx_errors_() {
+  uint16_t irq = this->irq_flags_();
+  uint32_t now = millis();
+  if (irq & IRQ_HEADER_ERR) {
+    this->recv_errors_++;
+    this->clear_irq_(IRQ_HEADER_ERR | IRQ_PREAMBLE | IRQ_SYNC_WORD);
+    ESP_LOGV(TAG, "Receive error: bad header");
+  }
+  if (this->header_at_ == 0) {
+    if (irq & IRQ_HEADER_VALID) {
+      this->header_at_ = now != 0 ? now : 1;
+      this->header_delivered_ = this->delivered_;
+    }
+    return;
+  }
+  if (this->delivered_ != this->header_delivered_) {
+    this->header_at_ = 0;  // the packet arrived
+  } else if (!(irq & IRQ_HEADER_VALID) || now - this->header_at_ > this->getEstAirtimeFor(255) + 100) {
+    this->header_at_ = 0;
+    this->recv_errors_++;
+    ESP_LOGV(TAG, "Receive error: header without a packet (CRC)");
+  }
+}
+
 void EsphomeRadio::triggerNoiseFloorCalibrate(int threshold) {
   if (this->floor_samples_ >= NOISE_FLOOR_SAMPLES) {  // not while a round is still sampling
     this->floor_samples_ = 0;
@@ -264,6 +292,7 @@ bool EsphomeRadio::isReceiving() {
   uint32_t now = millis();
   const uint16_t activity = IRQ_PREAMBLE | IRQ_SYNC_WORD | IRQ_HEADER_VALID | IRQ_HEADER_ERR;
   if (irq & IRQ_HEADER_ERR) {
+    this->recv_errors_++;  // seen here first: track_rx_errors_() won't
     this->clear_irq_(activity);
     this->activity_at_ = 0;
     this->header_seen_ = false;
@@ -302,6 +331,7 @@ bool EsphomeRadio::isReceiving() {
 bool EsphomeRadio::startSendRaw(const uint8_t *bytes, int len) {
   if (this->sx126x_ == nullptr || len <= 0 || len > 255)
     return false;
+  this->header_at_ = 0;  // a send ends any reception
   if (this->busy_ == nullptr || !this->sx126x_->is_ready()) {
     // ESPHome transmits synchronously and returns to receive afterwards
     bool ok = this->sx126x_->transmit_packet(bytes, len) == sx126x::SX126xError::NONE;
@@ -349,8 +379,10 @@ void EsphomeRadio::loop() {
     this->set_rx_irq_mask_();
   }
   if (!this->tx_active_) {
-    if (this->busy_ != nullptr && !this->mask_pending_)
+    if (this->busy_ != nullptr && !this->mask_pending_) {
+      this->track_rx_errors_();
       this->sample_noise_floor_();
+    }
     return;
   }
   uint32_t elapsed = millis() - this->tx_start_;
@@ -418,8 +450,14 @@ bool HashTables::wasSeen(const mesh::Packet *packet) {
   uint8_t hash[MAX_HASH_SIZE];
   packet->calculatePacketHash(hash);
   for (int i = 0; i < MAX_HASHES; i++) {
-    if (memcmp(hash, &this->hashes_[i * MAX_HASH_SIZE], MAX_HASH_SIZE) == 0)
+    if (memcmp(hash, &this->hashes_[i * MAX_HASH_SIZE], MAX_HASH_SIZE) == 0) {
+      if (packet->isRouteDirect()) {
+        this->direct_dups_++;
+      } else {
+        this->flood_dups_++;
+      }
       return true;
+    }
   }
   return false;
 }
@@ -1076,15 +1114,35 @@ void MeshCoreComponent::save_contacts_() {
   heap_caps_free(stored);
 }
 
+void MeshCoreComponent::publish_stats_() {
+  auto pub = [this](uint8_t stat, float value) {
+    if (this->stat_sensors_[stat] != nullptr)
+      this->stat_sensors_[stat]->publish_state(value);
+  };
+  int nf = this->radio_.getNoiseFloor();
+  if (nf != 0)  // 0: not measured yet
+    pub(STAT_NOISE_FLOOR, nf);
+  if (this->radio_.rx_count() != 0) {  // last packet's values, once there is one
+    pub(STAT_LAST_RSSI, this->radio_.getLastRSSI());
+    pub(STAT_LAST_SNR, this->radio_.getLastSNR());
+  }
+  pub(STAT_PACKETS_RECEIVED, this->radio_.rx_count());
+  pub(STAT_PACKETS_SENT, this->radio_.tx_count());
+  pub(STAT_RECV_ERRORS, this->radio_.recv_errors());
+  pub(STAT_FLOOD_DUPS, this->tables_.flood_dups());
+  pub(STAT_DIRECT_DUPS, this->tables_.direct_dups());
+  pub(STAT_TX_AIRTIME, this->mesh_->getTotalAirTime() / 1000.0f);
+  pub(STAT_RX_AIRTIME, this->mesh_->getReceiveAirTime() / 1000.0f);
+  pub(STAT_TX_QUEUE, this->mesh_->queue_len());
+}
+
 void MeshCoreComponent::loop() {
   if (this->mesh_ == nullptr)
     return;
   this->mesh_->loop();
-  if (this->noise_floor_sensor_ != nullptr && millis() - this->last_sensor_publish_ >= this->sensor_interval_ms_) {
+  if (millis() - this->last_sensor_publish_ >= this->sensor_interval_ms_) {
     this->last_sensor_publish_ = millis();
-    int nf = this->radio_.getNoiseFloor();
-    if (nf != 0)  // 0: not measured yet
-      this->noise_floor_sensor_->publish_state(nf);
+    this->publish_stats_();
   }
 #ifdef USE_WIFI
   if (!this->wifi_restored_ && wifi::global_wifi_component != nullptr) {

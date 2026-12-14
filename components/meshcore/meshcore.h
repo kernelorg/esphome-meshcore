@@ -65,6 +65,8 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   void on_packet(const std::vector<uint8_t> &packet, float rssi, float snr) override;
 
   uint32_t rx_count() const { return this->rx_count_; }
+  // packets lost to a bad header or CRC (upstream getPacketsRecvErrors): a header seen, no packet delivered
+  uint32_t recv_errors() const { return this->recv_errors_; }
   uint32_t bandwidth_hz() const { return this->bw_hz_; }
   uint8_t spreading_factor() const { return this->sf_; }
   uint8_t coding_rate() const { return this->cr_; }
@@ -85,6 +87,7 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   void set_rx_irq_mask_();
   void set_rx_gain_();
   void sample_noise_floor_();
+  void track_rx_errors_();
   bool write_register_(uint16_t reg, const uint8_t *data, size_t len);
   bool read_register_(uint16_t reg, uint8_t *data, size_t len);
   void end_tx_(bool ok);
@@ -102,6 +105,10 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   bool mask_pending_{false};
   bool rx_boosted_{false};
   uint8_t rx_gain_reg_{0};
+  uint32_t recv_errors_{0};
+  uint32_t delivered_{0};           // packets sx126x handed over (on_packet)
+  uint32_t header_at_{0};           // when a valid header was seen, 0 = none pending
+  uint32_t header_delivered_{0};    // delivered_ at that time
   int16_t noise_floor_{0};
   uint8_t floor_samples_{0};
   int32_t floor_sum_{0};
@@ -145,8 +152,12 @@ class HashTables : public mesh::MeshTables {
   bool wasSeen(const mesh::Packet *packet) override;
   void markSeen(const mesh::Packet *packet) override;
   void clear(const mesh::Packet *packet) override;
+  uint32_t direct_dups() const { return this->direct_dups_; }
+  uint32_t flood_dups() const { return this->flood_dups_; }
 
  protected:
+  uint32_t direct_dups_{0};
+  uint32_t flood_dups_{0};
   static constexpr int MAX_HASHES = 128 + 32;
   uint8_t hashes_[MAX_HASHES * MAX_HASH_SIZE];
   int next_{0};
@@ -260,6 +271,7 @@ class EsphomeMesh : public BaseChatMesh {
   void add_region(const char *name, bool flood);
   void set_unscoped_flood(bool allow) { this->unscoped_flood_ = allow; }
   bool regions_enabled() const { return !this->regions_.empty(); }
+  int queue_len() const { return this->_mgr->getOutboundTotal(); }
   // default flood scope (name without '#', "" = none)
   void set_default_scope(const std::string &name, const ScopeKey &key) {
     this->default_scope_name_ = name;
@@ -595,17 +607,30 @@ class MeshCoreComponent : public Component {
   bool set_app_radio(uint32_t freq_khz, uint32_t bw_hz, uint8_t sf, uint8_t cr, bool repeat);
   int8_t tx_power() const { return this->tx_power_; }
   const EsphomeRadio &radio() const { return this->radio_; }
+  const HashTables &tables() const { return this->tables_; }
   void reset_contacts_storage();
   // channels: YAML ones are fixed in the first slots, slots after them can be set from the app (NVS)
   int yaml_channel_count() const { return this->channel_conf_.size(); }
   void channels_changed() { this->channels_save_at_ = millis() + 2000; this->channels_dirty_ = true; }
 #ifdef USE_SENSOR
   // the last valid reading is kept: an ADC2 pin cannot be read while Wi-Fi is on
-  // sensor platform: the radio's noise floor (dBm), published every interval once measured
-  void set_noise_floor_sensor(sensor::Sensor *s, uint32_t interval_ms) {
-    this->noise_floor_sensor_ = s;
-    this->sensor_interval_ms_ = interval_ms;
-  }
+  // sensor platform: radio and mesh statistics, as the repeater status, published every interval
+  enum StatSensor : uint8_t {
+    STAT_NOISE_FLOOR,
+    STAT_LAST_RSSI,
+    STAT_LAST_SNR,
+    STAT_PACKETS_RECEIVED,
+    STAT_PACKETS_SENT,
+    STAT_RECV_ERRORS,
+    STAT_FLOOD_DUPS,
+    STAT_DIRECT_DUPS,
+    STAT_TX_AIRTIME,
+    STAT_RX_AIRTIME,
+    STAT_TX_QUEUE,
+    STAT_COUNT,
+  };
+  void set_stat_sensor(uint8_t stat, sensor::Sensor *s) { this->stat_sensors_[stat] = s; }
+  void set_sensor_interval(uint32_t interval_ms) { this->sensor_interval_ms_ = interval_ms; }
   void set_battery_sensor(sensor::Sensor *s) {
     s->add_on_state_callback([this](float v) {
       if (!std::isnan(v))
@@ -735,7 +760,8 @@ class MeshCoreComponent : public Component {
   ESPPreferenceObject channels_pref_;
   uint32_t contacts_save_at_{0};
   uint32_t last_advert_{0};
-  sensor::Sensor *noise_floor_sensor_{nullptr};
+  void publish_stats_();
+  sensor::Sensor *stat_sensors_[STAT_COUNT]{};
   uint32_t sensor_interval_ms_{60000};
   uint32_t last_sensor_publish_{0};
   bool boot_advert_sent_{false};

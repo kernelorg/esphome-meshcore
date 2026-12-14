@@ -409,6 +409,9 @@ int EsphomeMesh::handle_request_(AclClient *client, uint32_t ts, const uint8_t *
       st.err_events = this->_err_flags;
       st.last_snr = (int16_t) (this->_radio->getLastSNR() * 4);
       st.total_rx_air_time_secs = this->getReceiveAirTime() / 1000;
+      st.n_direct_dups = std::min<uint32_t>(p->tables().direct_dups(), 0xFFFF);
+      st.n_flood_dups = std::min<uint32_t>(p->tables().flood_dups(), 0xFFFF);
+      st.n_recv_errors = p->radio().recv_errors();
       memcpy(&this->reply_[4], &st, sizeof(st));
       return 4 + sizeof(st);
     }
