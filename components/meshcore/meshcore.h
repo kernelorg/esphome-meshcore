@@ -34,6 +34,9 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   void set_sx126x(sx126x::SX126x *sx);
   void set_busy_pin(GPIOPin *pin) { this->busy_ = pin; }
   void set_crc(bool crc) { this->crc_ = crc; }
+  // SX126x RX boosted gain (register 0x08AC = 0x96, else 0x94 power saving), kept through sleep
+  void set_rx_boosted_gain(bool boosted) { this->rx_boosted_ = boosted; }
+  uint8_t rx_gain_register() const { return this->rx_gain_reg_; }  // as read back; 0 = not yet set
   void setup();
   void after_configure();  // the chip was set up again (sx126x configure())
   void set_lora_params(uint8_t sf, uint32_t bw_hz, uint8_t cr, uint16_t preamble) {
@@ -76,6 +79,9 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   uint16_t irq_flags_();
   void clear_irq_(uint16_t flags);
   void set_rx_irq_mask_();
+  void set_rx_gain_();
+  bool write_register_(uint16_t reg, const uint8_t *data, size_t len);
+  bool read_register_(uint16_t reg, uint8_t *data, size_t len);
   void end_tx_(bool ok);
 
   sx126x::SX126x *sx126x_{nullptr};
@@ -89,6 +95,8 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   uint32_t activity_at_{0};  // isReceiving(): when the preamble or header was first seen
   bool header_seen_{false};
   bool mask_pending_{false};
+  bool rx_boosted_{false};
+  uint8_t rx_gain_reg_{0};
   float last_rssi_{0};
   float last_snr_{0};
   uint8_t sf_{8};
@@ -459,6 +467,7 @@ class MeshCoreComponent : public Component {
 
   void set_radio_busy_pin(GPIOPin *pin) { this->radio_.set_busy_pin(pin); }
   void set_radio_crc(bool crc) { this->radio_.set_crc(crc); }
+  void set_rx_boosted_gain(bool boosted) { this->radio_.set_rx_boosted_gain(boosted); }
   void set_radio(sx126x::SX126x *sx) {
     this->sx126x_ = sx;
     this->radio_.set_sx126x(sx);

@@ -614,7 +614,7 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
   } else if (strcmp(cmd, "get cad") == 0) {
     snprintf(reply, size, "> off");  // the radio's preamble detection holds a send instead
   } else if (strcmp(cmd, "get radio.rxgain") == 0) {
-    snprintf(reply, size, "> off");  // sx126x keeps the power-saving RX gain
+    snprintf(reply, size, "> %s", p->radio().rx_gain_register() == 0x96 ? "on" : "off");  // as read back
   } else if (strcmp(cmd, "get int.thresh") == 0 || strcmp(cmd, "get agc.reset.interval") == 0) {
     snprintf(reply, size, "> 0");
   } else if (strcmp(cmd, "get adc.multiplier") == 0) {

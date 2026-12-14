@@ -95,6 +95,7 @@ two use different frequencies, bandwidths and sync words.
 | `unscoped_flood` | `true` | `repeater` role with `regions`: forward floods without a scope |
 | `default_scope` | — | region scope of the floods the node starts; the app may change it on a client |
 | `owner_info` | — | `repeater` role: owner info shown by the apps (`\|` starts a new line) |
+| `rx_boosted_gain` | `true` for `repeater`, else `false` | SX126x RX boosted gain: better sensitivity, about 0.6 mA more while receiving (needs the sx126x `busy_pin`) |
 | `loop_detect` | `minimal` | when forwarding: drop floods that already passed this node (`off`, `minimal`, `moderate`, `strict`) |
 | `flood_max` | `64` | when forwarding: hops after which floods are no longer forwarded |
 | `flood_max_unscoped` | `64` | the same for floods without a scope |

@@ -47,6 +47,7 @@ CONF_UNSCOPED_FLOOD = "unscoped_flood"
 CONF_DEFAULT_SCOPE = "default_scope"
 CONF_OWNER_INFO = "owner_info"
 CONF_LOOP_DETECT = "loop_detect"
+CONF_RX_BOOSTED_GAIN = "rx_boosted_gain"
 CONF_FLOOD_MAX = "flood_max"
 CONF_FLOOD_MAX_UNSCOPED = "flood_max_unscoped"
 CONF_FLOOD_MAX_ADVERT = "flood_max_advert"
@@ -263,6 +264,9 @@ CONFIG_SCHEMA = cv.Schema(
         # bytes per repeater hash in the paths of flood packets this node starts (upstream path.hash.mode + 1);
         # the app may change it on a client (kept in NVS)
         cv.Optional(CONF_PATH_HASH_SIZE, default=1): cv.int_range(min=1, max=3),
+        # SX126x RX boosted gain (better sensitivity, ~0.6 mA more while receiving); default as upstream: on for
+        # a repeater, off for a client. Needs the sx126x busy_pin.
+        cv.Optional(CONF_RX_BOOSTED_GAIN): cv.boolean,
         # repeater regions (upstream "region"): flood packets scoped to a region are forwarded only for the
         # regions listed with flood: true; without regions every flood is forwarded
         cv.Optional(CONF_REGIONS): cv.All(cv.ensure_list(REGION_SCHEMA), cv.Length(min=1, max=32), _unique_regions),
@@ -411,6 +415,9 @@ async def to_code(config):
             old_id = busy[CONF_ID]
             busy[CONF_ID] = ID(f"{config[CONF_ID].id}_radio_busy", is_declaration=True, type=old_id.type)
             cg.add(var.set_radio_busy_pin(await cg.gpio_pin_expression(busy)))
+            cg.add(var.set_rx_boosted_gain(config.get(CONF_RX_BOOSTED_GAIN, config[CONF_ROLE] == "repeater")))
+        elif config.get(CONF_RX_BOOSTED_GAIN):
+            raise cv.Invalid("rx_boosted_gain needs the sx126x busy_pin")
         cg.add(var.set_radio_crc(bool(conf.get("crc_enable", False))))
         if int(conf.get("payload_length", 0) or 0) != 0:
             raise cv.Invalid("meshcore needs the sx126x variable packet length (no payload_length)")

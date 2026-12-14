@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `rx_boosted_gain`: the SX126x RX boosted gain mode, on by default for a repeater and off for a client
+  (as upstream). It is kept through the chip's sleep, logged at boot ("RX gain: boosted (0x96)"), and
+  `get radio.rxgain` reports it. Before, the chip always received in its power-saving mode.
+
 ## v7.1 — 2026-12-14
 
 - Repeater: the apps' repeater settings page can read all its values; the remote CLI answers

@@ -87,6 +87,11 @@ static constexpr uint8_t OP_SET_PACKET_PARAMS = 0x8C;
 static constexpr uint8_t OP_SET_DIO_IRQ_PARAMS = 0x08;
 static constexpr uint8_t OP_GET_IRQ_STATUS = 0x12;
 static constexpr uint8_t OP_CLR_IRQ_STATUS = 0x02;
+static constexpr uint8_t OP_WRITE_REGISTER = 0x0D;
+static constexpr uint8_t OP_READ_REGISTER = 0x1D;
+static constexpr uint16_t REG_RX_GAIN = 0x08AC;
+static constexpr uint16_t REG_RETENTION_LIST = 0x029F;  // count, then up to 4 register addresses
+static constexpr uint8_t RX_GAIN_BOOSTED = 0x96, RX_GAIN_POWER_SAVING = 0x94;
 static constexpr uint16_t IRQ_RX_DONE = 0x0002, IRQ_PREAMBLE = 0x0004, IRQ_SYNC_WORD = 0x0008,
                           IRQ_HEADER_VALID = 0x0010, IRQ_HEADER_ERR = 0x0020, IRQ_CRC_ERR = 0x0040,
                           IRQ_TIMEOUT = 0x0200;
@@ -147,6 +152,57 @@ bool EsphomeRadio::read_(uint8_t opcode, uint8_t *data, size_t len, uint8_t *sta
   }
   this->sx126x_->disable();
   return ok;
+}
+
+bool EsphomeRadio::write_register_(uint16_t reg, const uint8_t *data, size_t len) {
+  uint8_t buf[2 + 8];
+  if (len > 8)
+    return false;
+  buf[0] = reg >> 8;
+  buf[1] = reg & 0xFF;
+  memcpy(&buf[2], data, len);
+  return this->command_(OP_WRITE_REGISTER, buf, 2 + len);
+}
+
+// ReadRegister: opcode, address, then a status byte before the data
+bool EsphomeRadio::read_register_(uint16_t reg, uint8_t *data, size_t len) {
+  this->sx126x_->enable();
+  bool ok = this->wait_busy_();
+  if (ok) {
+    this->sx126x_->transfer_byte(OP_READ_REGISTER);
+    this->sx126x_->transfer_byte(reg >> 8);
+    this->sx126x_->transfer_byte(reg & 0xFF);
+    this->sx126x_->transfer_byte(0x00);
+    for (size_t i = 0; i < len; i++)
+      data[i] = this->sx126x_->transfer_byte(0x00);
+  }
+  this->sx126x_->disable();
+  return ok;
+}
+
+// RX gain, as RadioLib's setRxBoostedGainMode(boosted, persist = true): the register, and its address in
+// the chip's retention list so that it survives sleep
+void EsphomeRadio::set_rx_gain_() {
+  uint8_t gain = this->rx_boosted_ ? RX_GAIN_BOOSTED : RX_GAIN_POWER_SAVING;
+  uint8_t retention[3] = {0x01, REG_RX_GAIN >> 8, REG_RX_GAIN & 0xFF};
+  uint8_t read = 0;
+  this->sx126x_->set_mode_standby(sx126x::STDBY_XOSC);
+  bool ok = this->write_register_(REG_RX_GAIN, &gain, 1) &&
+            this->write_register_(REG_RETENTION_LIST, retention, sizeof(retention)) &&
+            this->read_register_(REG_RX_GAIN, &read, 1);
+  this->sx126x_->set_mode_rx();
+  if (!ok) {
+    ESP_LOGW(TAG, "RX gain not set: radio busy");
+    return;
+  }
+  if (read != this->rx_gain_reg_) {  // log once, and on a change
+    if (read == gain) {
+      ESP_LOGI(TAG, "RX gain: %s (0x%02X)", this->rx_boosted_ ? "boosted" : "power saving", read);
+    } else {
+      ESP_LOGW(TAG, "RX gain register reads 0x%02X, wrote 0x%02X", read, gain);
+    }
+  }
+  this->rx_gain_reg_ = read;
 }
 
 uint16_t EsphomeRadio::irq_flags_() {
@@ -260,6 +316,7 @@ bool EsphomeRadio::startSendRaw(const uint8_t *bytes, int len) {
 void EsphomeRadio::loop() {
   if (this->mask_pending_ && this->sx126x_ != nullptr && this->sx126x_->is_ready()) {
     this->mask_pending_ = false;
+    this->set_rx_gain_();  // in standby, then back to receive
     this->set_rx_irq_mask_();
   }
   if (!this->tx_active_)
