@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v7.3 — 2026-12-14
 
 - Noise floor: the radio's noise floor is measured as upstream (it was always 0 in the repeater status
   and the app's statistics), and the new `meshcore` sensor platform publishes it (`noise_floor`), e.g.
