@@ -33,7 +33,7 @@ esp32:
     type: esp-idf
 
 external_components:
-  - source: github://kernelorg/esphome-meshcore@v7
+  - source: github://kernelorg/esphome-meshcore@v7.1
     components: [meshcore]
 
 time:
@@ -272,7 +272,7 @@ of the passwords, as with MeshCore's `simple_repeater`:
   `neighbors`, `discover.neighbors`, `region`, `region get <name>`, `region default`,
   `get name|radio|freq|tx|af|dutycycle|repeat|lat|lon|advert.interval|flood.advert.interval|advert.loc|role|`
   `owner.info|path.hash.mode|loop.detect|flood.max|flood.max.unscoped|flood.max.advert|multi.acks|`
-  `guest.password|ro.password|allow.read.only|rxdelay|txdelay|direct.txdelay|cad|int.thresh|`
+  `guest.password|ro.password|allow.read.only|rxdelay|txdelay|direct.txdelay|cad|radio.rxgain|int.thresh|`
   `agc.reset.interval|adc.multiplier|extra.sf` (the apps' repeater settings).
   Settings (`set ...`, `region put|allowf|denyf|...`) stay in YAML.
 - anyone, without a login: the regions it forwards, its name and owner info, and its clock (the apps'
