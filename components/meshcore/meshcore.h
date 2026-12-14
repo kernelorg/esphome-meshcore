@@ -55,6 +55,10 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   bool isInRecvMode() const override { return !this->tx_active_; }
   bool isReceiving() override;
   void loop() override;
+  // noise floor, as upstream RadioLibWrapper: the Dispatcher starts a round every 2 s, 64 samples of the
+  // instantaneous RSSI while nothing comes in (only those below the floor + 14 dB), averaged, at least -120
+  int getNoiseFloor() const override { return this->noise_floor_; }
+  void triggerNoiseFloorCalibrate(int threshold) override;
   float getLastRSSI() const override { return this->last_rssi_; }
   float getLastSNR() const override { return this->last_snr_; }
 
@@ -80,6 +84,7 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   void clear_irq_(uint16_t flags);
   void set_rx_irq_mask_();
   void set_rx_gain_();
+  void sample_noise_floor_();
   bool write_register_(uint16_t reg, const uint8_t *data, size_t len);
   bool read_register_(uint16_t reg, uint8_t *data, size_t len);
   void end_tx_(bool ok);
@@ -97,6 +102,9 @@ class EsphomeRadio : public mesh::Radio, public sx126x::SX126xListener {
   bool mask_pending_{false};
   bool rx_boosted_{false};
   uint8_t rx_gain_reg_{0};
+  int16_t noise_floor_{0};
+  uint8_t floor_samples_{0};
+  int32_t floor_sum_{0};
   float last_rssi_{0};
   float last_snr_{0};
   uint8_t sf_{8};
@@ -593,6 +601,11 @@ class MeshCoreComponent : public Component {
   void channels_changed() { this->channels_save_at_ = millis() + 2000; this->channels_dirty_ = true; }
 #ifdef USE_SENSOR
   // the last valid reading is kept: an ADC2 pin cannot be read while Wi-Fi is on
+  // sensor platform: the radio's noise floor (dBm), published every interval once measured
+  void set_noise_floor_sensor(sensor::Sensor *s, uint32_t interval_ms) {
+    this->noise_floor_sensor_ = s;
+    this->sensor_interval_ms_ = interval_ms;
+  }
   void set_battery_sensor(sensor::Sensor *s) {
     s->add_on_state_callback([this](float v) {
       if (!std::isnan(v))
@@ -722,6 +735,9 @@ class MeshCoreComponent : public Component {
   ESPPreferenceObject channels_pref_;
   uint32_t contacts_save_at_{0};
   uint32_t last_advert_{0};
+  sensor::Sensor *noise_floor_sensor_{nullptr};
+  uint32_t sensor_interval_ms_{60000};
+  uint32_t last_sensor_publish_{0};
   bool boot_advert_sent_{false};
   bool clock_warned_{false};
 

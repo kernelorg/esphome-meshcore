@@ -312,6 +312,24 @@ sets the initial one), as the companion firmware.
 A repeater is also a chat node for its own app (TCP/BLE). Apps show direct messages from a repeater
 contact in its status screen rather than in a chat, so to reach phones from a repeater use a channel.
 
+## Sensors
+
+The radio's noise floor, measured as upstream: every 2 s the node averages 64 readings of the received
+signal strength while no packet comes in (floor at most -120 dBm). The apps show the same value in the
+repeater status and the node statistics. It needs the sx126x `busy_pin`.
+
+```yaml
+sensor:
+  - platform: meshcore
+    update_interval: 60s     # how often the value is published (default 60s)
+    noise_floor:
+      name: "Noise floor"
+```
+
+A floor well above about -120 dBm (62.5 kHz) is noise reaching the radio. With a 50 Ω load in place of
+the antenna it tells the two apart: if the floor drops, the noise comes from the air (a band-pass
+cavity filter helps against nearby LTE / GSM), if not, from the node's own electronics.
+
 ## Automations
 
 ### on_message

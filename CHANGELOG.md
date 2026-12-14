@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Noise floor: the radio's noise floor is measured as upstream (it was always 0 in the repeater status
+  and the app's statistics), and the new `meshcore` sensor platform publishes it (`noise_floor`), e.g.
+  for Home Assistant or statsd.
+
 ## v7.2 — 2026-12-14
 
 - `rx_boosted_gain`: the SX126x RX boosted gain mode, on by default for a repeater and off for a client

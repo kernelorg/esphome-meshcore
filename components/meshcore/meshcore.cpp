@@ -89,6 +89,9 @@ static constexpr uint8_t OP_GET_IRQ_STATUS = 0x12;
 static constexpr uint8_t OP_CLR_IRQ_STATUS = 0x02;
 static constexpr uint8_t OP_WRITE_REGISTER = 0x0D;
 static constexpr uint8_t OP_READ_REGISTER = 0x1D;
+static constexpr uint8_t OP_GET_RSSI_INST = 0x15;
+static constexpr uint8_t NOISE_FLOOR_SAMPLES = 64;
+static constexpr int NOISE_SAMPLING_THRESHOLD = 14;  // dB above the floor
 static constexpr uint16_t REG_RX_GAIN = 0x08AC;
 static constexpr uint16_t REG_RETENTION_LIST = 0x029F;  // count, then up to 4 register addresses
 static constexpr uint8_t RX_GAIN_BOOSTED = 0x96, RX_GAIN_POWER_SAVING = 0x94;
@@ -205,6 +208,32 @@ void EsphomeRadio::set_rx_gain_() {
   this->rx_gain_reg_ = read;
 }
 
+void EsphomeRadio::triggerNoiseFloorCalibrate(int threshold) {
+  if (this->floor_samples_ >= NOISE_FLOOR_SAMPLES) {  // not while a round is still sampling
+    this->floor_samples_ = 0;
+    this->floor_sum_ = 0;
+  }
+}
+
+void EsphomeRadio::sample_noise_floor_() {
+  if (this->floor_samples_ < NOISE_FLOOR_SAMPLES) {
+    if (this->isReceiving())
+      return;
+    uint8_t raw = 0;
+    if (!this->read_(OP_GET_RSSI_INST, &raw, 1))
+      return;
+    int rssi = -(int) raw / 2;
+    if (rssi < this->noise_floor_ + NOISE_SAMPLING_THRESHOLD) {
+      this->floor_samples_++;
+      this->floor_sum_ += rssi;
+    }
+  } else if (this->floor_sum_ != 0) {
+    this->noise_floor_ = std::max<int32_t>(this->floor_sum_ / NOISE_FLOOR_SAMPLES, -120);
+    this->floor_sum_ = 0;
+    ESP_LOGV(TAG, "Noise floor %d dBm", this->noise_floor_);
+  }
+}
+
 uint16_t EsphomeRadio::irq_flags_() {
   uint8_t buf[2] = {0, 0};
   if (!this->read_(OP_GET_IRQ_STATUS, buf, 2))
@@ -244,7 +273,7 @@ bool EsphomeRadio::isReceiving() {
     if (!this->header_seen_) {
       this->header_seen_ = true;
       this->activity_at_ = now;
-      ESP_LOGD(TAG, "Packet coming in, send held");
+      ESP_LOGV(TAG, "Packet coming in");
     }
     if (now - this->activity_at_ > this->getEstAirtimeFor(255)) {
       this->clear_irq_(activity);
@@ -319,8 +348,11 @@ void EsphomeRadio::loop() {
     this->set_rx_gain_();  // in standby, then back to receive
     this->set_rx_irq_mask_();
   }
-  if (!this->tx_active_)
+  if (!this->tx_active_) {
+    if (this->busy_ != nullptr && !this->mask_pending_)
+      this->sample_noise_floor_();
     return;
+  }
   uint32_t elapsed = millis() - this->tx_start_;
   if (elapsed + 30 < this->tx_airtime_)
     return;  // not before the expected airtime
@@ -1048,6 +1080,12 @@ void MeshCoreComponent::loop() {
   if (this->mesh_ == nullptr)
     return;
   this->mesh_->loop();
+  if (this->noise_floor_sensor_ != nullptr && millis() - this->last_sensor_publish_ >= this->sensor_interval_ms_) {
+    this->last_sensor_publish_ = millis();
+    int nf = this->radio_.getNoiseFloor();
+    if (nf != 0)  // 0: not measured yet
+      this->noise_floor_sensor_->publish_state(nf);
+  }
 #ifdef USE_WIFI
   if (!this->wifi_restored_ && wifi::global_wifi_component != nullptr) {
     this->wifi_restored_ = true;
