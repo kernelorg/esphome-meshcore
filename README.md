@@ -95,6 +95,10 @@ two use different frequencies, bandwidths and sync words.
 | `unscoped_flood` | `true` | `repeater` role with `regions`: forward floods without a scope |
 | `default_scope` | — | region scope of the floods the node starts; the app may change it on a client |
 | `owner_info` | — | `repeater` role: owner info shown by the apps (`\|` starts a new line) |
+| `loop_detect` | `minimal` | when forwarding: drop floods that already passed this node (`off`, `minimal`, `moderate`, `strict`) |
+| `flood_max` | `64` | when forwarding: hops after which floods are no longer forwarded |
+| `flood_max_unscoped` | `64` | the same for floods without a scope |
+| `flood_max_advert` | `8` | the same for adverts |
 | `private_key_export` | `false` | the app may read the node's private key (upstream `ENABLE_PRIVATE_KEY_EXPORT`); needed for MQTT auth tokens, see [MQTT upload](#mqtt-upload-letsmesh) |
 | `client_repeat` | `false` | role `client`: also forward other nodes' packets on the `sx126x` frequency (see [Client repeat](#client-repeat)) |
 | `telemetry_base` | `all` | who gets this node's telemetry (battery) on request: `all`, `favourites` (contacts marked in the app) or `deny` |
@@ -266,7 +270,10 @@ of the passwords, as with MeshCore's `simple_repeater`:
   (repeaters heard directly, zero hop), owner info;
 - admins: the access list and a remote CLI: `ver`, `clock`, `time <epoch>`, `advert`, `reboot`,
   `neighbors`, `discover.neighbors`, `region`, `region get <name>`, `region default`,
-  `get name|radio|freq|tx|af|repeat|lat|lon|advert.interval|advert.loc|role|owner.info|path.hash.mode`.
+  `get name|radio|freq|tx|af|dutycycle|repeat|lat|lon|advert.interval|flood.advert.interval|advert.loc|role|`
+  `owner.info|path.hash.mode|loop.detect|flood.max|flood.max.unscoped|flood.max.advert|multi.acks|`
+  `guest.password|ro.password|allow.read.only|rxdelay|txdelay|direct.txdelay|cad|int.thresh|`
+  `agc.reset.interval|adc.multiplier|extra.sf` (the apps' repeater settings).
   Settings (`set ...`, `region put|allowf|denyf|...`) stay in YAML.
 - anyone, without a login: the regions it forwards, its name and owner info, and its clock (the apps'
   repeater info), at most 4 answers per 3 minutes.

@@ -581,8 +581,44 @@ void EsphomeMesh::handle_admin_cli_(const char *cmd, char *reply, size_t size) {
     snprintf(reply, size, "> %.6f", p->latitude());
   } else if (strcmp(cmd, "get lon") == 0) {
     snprintf(reply, size, "> %.6f", p->longitude());
-  } else if (strcmp(cmd, "get advert.interval") == 0 || strcmp(cmd, "get flood.advert.interval") == 0) {
-    snprintf(reply, size, "> %lu", (unsigned long) (p->advert_interval_ms() / 60000));
+  } else if (strcmp(cmd, "get advert.interval") == 0) {
+    snprintf(reply, size, "> 0");  // minutes; no periodic zero-hop adverts
+  } else if (strcmp(cmd, "get flood.advert.interval") == 0) {
+    snprintf(reply, size, "> %lu", (unsigned long) (p->advert_interval_ms() / 3600000));  // hours
+  } else if (strcmp(cmd, "get dutycycle") == 0) {
+    int dc = (int) (1000.0f / (p->airtime_factor() + 1.0f) + 0.5f);
+    snprintf(reply, size, "> %d.%d%%", dc / 10, dc % 10);
+  } else if (strcmp(cmd, "get multi.acks") == 0) {
+    snprintf(reply, size, "> 0");
+  } else if (strcmp(cmd, "get allow.read.only") == 0) {
+    snprintf(reply, size, "> off");  // upstream uses it in room servers only
+  } else if (strcmp(cmd, "get guest.password") == 0) {
+    snprintf(reply, size, "> %s", p->guest_enabled() ? p->guest_password().c_str() : "");
+  } else if (strcmp(cmd, "get ro.password") == 0) {
+    snprintf(reply, size, "> %s", p->readonly_password().c_str());
+  } else if (strcmp(cmd, "get loop.detect") == 0) {
+    static const char *const MODES[] = {"off", "minimal", "moderate", "strict"};
+    snprintf(reply, size, "> %s", MODES[p->loop_detect() & 3]);
+  } else if (strcmp(cmd, "get flood.max") == 0) {
+    snprintf(reply, size, "> %u", p->flood_max());
+  } else if (strcmp(cmd, "get flood.max.unscoped") == 0) {
+    snprintf(reply, size, "> %u", p->flood_max_unscoped());
+  } else if (strcmp(cmd, "get flood.max.advert") == 0) {
+    snprintf(reply, size, "> %u", p->flood_max_advert());
+  } else if (strcmp(cmd, "get rxdelay") == 0) {
+    snprintf(reply, size, "> 10.0");  // MeshCore's Dispatcher::calcRxDelay() is upstream rxdelay 10
+  } else if (strcmp(cmd, "get txdelay") == 0) {
+    snprintf(reply, size, "> 0.52");  // Mesh::getRetransmitDelay(): random 0..4 x 0.52 x airtime
+  } else if (strcmp(cmd, "get direct.txdelay") == 0) {
+    snprintf(reply, size, "> 0.0");  // direct packets are forwarded without delay
+  } else if (strcmp(cmd, "get cad") == 0) {
+    snprintf(reply, size, "> off");  // the radio's preamble detection holds a send instead
+  } else if (strcmp(cmd, "get int.thresh") == 0 || strcmp(cmd, "get agc.reset.interval") == 0) {
+    snprintf(reply, size, "> 0");
+  } else if (strcmp(cmd, "get adc.multiplier") == 0) {
+    snprintf(reply, size, "Error: unsupported");
+  } else if (strcmp(cmd, "get extra.sf") == 0) {
+    snprintf(reply, size, "No extra SF configured");
   } else if (strcmp(cmd, "region") == 0) {
     this->region_export_(reply, size, false);
   } else if (strncmp(cmd, "region get ", 11) == 0) {

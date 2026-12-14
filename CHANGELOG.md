@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Repeater: the apps' repeater settings page can read all its values; the remote CLI answers
+  `get dutycycle`, `loop.detect`, `flood.max`, `flood.max.unscoped`, `flood.max.advert`, `multi.acks`,
+  `guest.password`, `ro.password`, `allow.read.only`, `rxdelay`, `txdelay`, `direct.txdelay`, `cad`,
+  `int.thresh`, `agc.reset.interval`, `adc.multiplier` and `extra.sf` instead of "Unknown command".
+- Forwarding, as upstream `simple_repeater`: loop detection (`loop_detect`, default `minimal`) and hop
+  limits (`flood_max`, `flood_max_unscoped`, `flood_max_advert`; defaults 64, 64, 8). Before, adverts were
+  forwarded however far they had come.
+- `get flood.advert.interval` answers in hours, as upstream (it gave minutes); `get advert.interval`
+  (zero-hop adverts, minutes) is 0.
+
 ## v7 — 2026-12-03
 
 - MeshCore stack from upstream `companion-v1.19.0` (was `companion-v1.18.0`): empty contact slots are

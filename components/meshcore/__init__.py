@@ -46,6 +46,11 @@ CONF_FLOOD = "flood"
 CONF_UNSCOPED_FLOOD = "unscoped_flood"
 CONF_DEFAULT_SCOPE = "default_scope"
 CONF_OWNER_INFO = "owner_info"
+CONF_LOOP_DETECT = "loop_detect"
+CONF_FLOOD_MAX = "flood_max"
+CONF_FLOOD_MAX_UNSCOPED = "flood_max_unscoped"
+CONF_FLOOD_MAX_ADVERT = "flood_max_advert"
+LOOP_DETECT = {"off": 0, "minimal": 1, "moderate": 2, "strict": 3}
 
 
 def _region_name(value):
@@ -267,6 +272,14 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional(CONF_DEFAULT_SCOPE): _region_name,
         # repeater: owner info for the apps (upstream owner.info; '|' is a new line)
         cv.Optional(CONF_OWNER_INFO): cv.All(cv.string, cv.Length(max=119)),
+        # forwarding (repeater, client_repeat), as upstream loop.detect: drop a flood that already passed this
+        # node more often than allowed (minimal: 4 times with 1-byte hashes, 2 with 2-byte, 1 with 3-byte)
+        cv.Optional(CONF_LOOP_DETECT, default="minimal"): cv.one_of(*LOOP_DETECT, lower=True),
+        # forwarding, as upstream flood.max / flood.max.unscoped / flood.max.advert: hops after which a flood
+        # (any / without a scope / an advert) is no longer forwarded
+        cv.Optional(CONF_FLOOD_MAX, default=64): cv.int_range(min=0, max=64),
+        cv.Optional(CONF_FLOOD_MAX_UNSCOPED, default=64): cv.int_range(min=0, max=64),
+        cv.Optional(CONF_FLOOD_MAX_ADVERT, default=8): cv.int_range(min=0, max=64),
         # let the app read the private key (upstream ENABLE_PRIVATE_KEY_EXPORT), e.g. for the Home Assistant
         # integration's MQTT auth tokens (LetsMesh); anyone reaching the TCP port can then read it
         cv.Optional(CONF_PRIVATE_KEY_EXPORT, default=False): cv.boolean,
@@ -409,6 +422,10 @@ async def to_code(config):
         cg.add(var.set_default_scope(config[CONF_DEFAULT_SCOPE]))
     if CONF_OWNER_INFO in config:
         cg.add(var.set_owner_info(config[CONF_OWNER_INFO].replace("|", "\n")))
+    cg.add(var.set_loop_detect(LOOP_DETECT[config[CONF_LOOP_DETECT]]))
+    cg.add(
+        var.set_flood_max(config[CONF_FLOOD_MAX], config[CONF_FLOOD_MAX_UNSCOPED], config[CONF_FLOOD_MAX_ADVERT])
+    )
     if CONF_TCP_PORT in config:
         cg.add(var.set_tcp_port(config[CONF_TCP_PORT]))
     if any(k in config for k in (CONF_ADMIN_PASSWORD, CONF_GUEST_PASSWORD, CONF_READONLY_PASSWORD)):

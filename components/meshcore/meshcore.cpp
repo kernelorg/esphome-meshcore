@@ -378,6 +378,32 @@ bool EsphomeMesh::allowPacketForward(const mesh::Packet *packet) {
                                                                                         : "region unknown or denied");
     return false;
   }
+  if (!packet->isRouteFlood())
+    return true;
+  // hop limits and loop detection, as upstream simple_repeater
+  const MeshCoreComponent *p = this->parent_;
+  uint8_t hops = packet->getPathHashCount();
+  bool unscoped = packet->getRouteType() == ROUTE_TYPE_FLOOD ||
+                  (packet->getRouteType() == ROUTE_TYPE_TRANSPORT_FLOOD && packet->transport_codes[0] == 0);
+  if (hops >= p->flood_max() || (unscoped && hops >= p->flood_max_unscoped()) ||
+      (packet->getPayloadType() == PAYLOAD_TYPE_ADVERT && hops >= p->flood_max_advert())) {
+    ESP_LOGD(TAG, "Flood not forwarded: hop limit (%u hops)", hops);
+    return false;
+  }
+  if (p->loop_detect() != 0 && packet->getPathHashSize() <= 3) {
+    // how often this node may already be in the path, by hash size 1..3 (minimal, moderate, strict)
+    static const uint8_t MAX_LOOPS[3][3] = {{4, 2, 1}, {2, 1, 1}, {1, 1, 1}};
+    uint8_t hash_size = packet->getPathHashSize();
+    uint8_t seen = 0;
+    for (uint8_t i = 0; i < hops; i++) {
+      if (this->self_id.isHashMatch(&packet->path[i * hash_size], hash_size))
+        seen++;
+    }
+    if (seen >= MAX_LOOPS[p->loop_detect() - 1][hash_size - 1]) {
+      ESP_LOGD(TAG, "Flood not forwarded: loop detected (this node %u times in the path)", seen);
+      return false;
+    }
+  }
   return true;
 }
 

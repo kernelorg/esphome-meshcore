@@ -507,6 +507,17 @@ class MeshCoreComponent : public Component {
   const std::string &readonly_password() const { return this->readonly_password_; }
   void set_owner_info(const std::string &info) { this->owner_info_ = info; }
   const std::string &owner_info() const { return this->owner_info_; }
+  // forwarding limits (upstream loop.detect 0 off .. 3 strict, flood.max / .unscoped / .advert)
+  void set_loop_detect(uint8_t mode) { this->loop_detect_ = mode; }
+  uint8_t loop_detect() const { return this->loop_detect_; }
+  void set_flood_max(uint8_t any, uint8_t unscoped, uint8_t advert) {
+    this->flood_max_ = any;
+    this->flood_max_unscoped_ = unscoped;
+    this->flood_max_advert_ = advert;
+  }
+  uint8_t flood_max() const { return this->flood_max_; }
+  uint8_t flood_max_unscoped() const { return this->flood_max_unscoped_; }
+  uint8_t flood_max_advert() const { return this->flood_max_advert_; }
   // regions (repeater) and the default flood scope, from YAML; the app may change the default scope (NVS)
   void add_region(const std::string &name, bool flood) { this->yaml_regions_.emplace_back(name, flood); }
   void set_unscoped_flood(bool allow) { this->unscoped_flood_ = allow; }
@@ -656,6 +667,10 @@ class MeshCoreComponent : public Component {
   std::string guest_password_;
   std::string readonly_password_;
   std::string owner_info_;
+  uint8_t loop_detect_{1};
+  uint8_t flood_max_{64};
+  uint8_t flood_max_unscoped_{64};
+  uint8_t flood_max_advert_{8};
   std::vector<std::pair<std::string, bool>> yaml_regions_;
   bool unscoped_flood_{true};
   std::string yaml_default_scope_;
